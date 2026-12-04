@@ -20,7 +20,8 @@ export interface RepostButtonProps {
   onQuote: () => void
   big?: boolean
   embeddingDisabled: boolean
-  longPressToQuote?: boolean
+  /** Secondary action, e.g. reposting as another signed-in account. */
+  onLongPress?: () => void
 }
 
 export function RepostButtonMenu({
@@ -30,7 +31,7 @@ export function RepostButtonMenu({
   onQuote,
   big,
   embeddingDisabled,
-  longPressToQuote = false,
+  onLongPress,
 }: RepostButtonProps): React.ReactNode {
   const t = useTheme()
   const {t: l} = useLingui()
@@ -51,16 +52,7 @@ export function RepostButtonMenu({
               big={big}
               {...props}
               onLongPress={
-                longPressToQuote
-                  ? () =>
-                      requireAuth(() => {
-                        if (embeddingDisabled) {
-                          props.onPress()
-                        } else {
-                          onQuote()
-                        }
-                      })
-                  : undefined
+                onLongPress ? () => requireAuth(onLongPress) : undefined
               }>
               <PostControlButtonIcon icon={RepostIcon} />
               {typeof repostCount !== 'undefined' && repostCount > 0 && (

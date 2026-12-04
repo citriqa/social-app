@@ -112,6 +112,7 @@ type RedactedAction = {
 function redactAction(action: Action): RedactedAction {
   switch (action.type) {
     case 'received-session-event':
+    case 'received-secondary-session-event':
     case 'removed-account':
     case 'partial-refresh-session':
       return {type: action.type, accountDid: action.accountDid}

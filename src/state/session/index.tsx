@@ -25,6 +25,12 @@ import {reportSessionFailure} from './diagnostics'
 import {pickExpiryRescueCandidate} from './expiry-rescue'
 import {type Action, getInitialState, reducer, type State} from './reducer'
 import {
+  type AccountClients,
+  isAccountSignedIn,
+  SecondaryAccountSignedOutError,
+  SecondarySessionPool,
+} from './secondary-sessions'
+import {
   type AtpSessionEvent,
   createSessionBundleAndLogin,
   createSessionBundleAndResume,
@@ -43,10 +49,15 @@ import {
   redactSessionData,
   redactState,
 } from './logging'
+export {
+  type AccountClients,
+  SecondaryAccountSignedOutError,
+} from './secondary-sessions'
 export type {SessionAccount} from '#/state/session/types'
 
 import {clearPersistedQueryStorage} from '#/lib/persisted-query-storage'
 import {
+  type SessionAccount,
   type SessionApiContext,
   type SessionStateContext,
 } from '#/state/session/types'
@@ -68,6 +79,13 @@ const BundleContext = createContext<SessionBundle | PublicSessionBundle | null>(
   null,
 )
 BundleContext.displayName = 'SessionBundleContext'
+
+/** Signed-in accounts other than the current one, and their sessions. */
+const SecondaryAccountsContext = createContext<{
+  pool: SecondarySessionPool | null
+  accounts: SessionAccount[]
+}>({pool: null, accounts: []})
+SecondaryAccountsContext.displayName = 'SecondaryAccountsContext'
 
 const ApiContext = createContext<SessionApiContext>({
   createAccount: async () => {},
@@ -132,6 +150,16 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
   const [store] = useState(() => new SessionStore())
   const state = useSyncExternalStore(store.subscribe, store.getState)
   const onboardingDispatch = useOnboardingDispatch()
+  const [secondaryPool] = useState(
+    () =>
+      new SecondarySessionPool((accountDid, change) => {
+        store.dispatch({
+          type: 'received-secondary-session-event',
+          accountDid,
+          change,
+        })
+      }),
+  )
 
   // Refresh-token generations that have already failed during expiry rescue.
   const failedExpiryTokensRef = useRef<Map<string, Set<string>>>(new Map())
@@ -726,18 +754,45 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
     }
   }, [bundle])
 
+  /*
+   * Once an account becomes current, only its live bundle may refresh its
+   * tokens, and removed or signed-out accounts must not keep a session alive.
+   */
+  const currentDid = state.currentBundleState.did
+  /*
+   * Memoized because checking a session decodes its refresh token, and every
+   * post's controls read this list.
+   */
+  const secondaryAccounts = useMemo(
+    () => ({
+      pool: secondaryPool,
+      accounts: state.accounts.filter(
+        a => a.did !== currentDid && isAccountSignedIn(a),
+      ),
+    }),
+    [secondaryPool, state.accounts, currentDid],
+  )
+  useEffect(() => {
+    secondaryPool.evictAllExcept(secondaryAccounts.accounts.map(a => a.did))
+  }, [secondaryPool, secondaryAccounts])
+  useEffect(() => {
+    return () => secondaryPool.evictAllExcept([])
+  }, [secondaryPool])
+
   return (
     <BundleContext.Provider value={bundle}>
       <StateContext.Provider value={stateContext}>
         <ApiContext.Provider value={api}>
-          <AnalyticsContext
-            metadata={utils.useMeta({
-              session: utils.accountToSessionMetadata(
-                stateContext.currentAccount,
-              ),
-            })}>
-            {children}
-          </AnalyticsContext>
+          <SecondaryAccountsContext.Provider value={secondaryAccounts}>
+            <AnalyticsContext
+              metadata={utils.useMeta({
+                session: utils.accountToSessionMetadata(
+                  stateContext.currentAccount,
+                ),
+              })}>
+              {children}
+            </AnalyticsContext>
+          </SecondaryAccountsContext.Provider>
         </ApiContext.Provider>
       </StateContext.Provider>
     </BundleContext.Provider>
@@ -834,6 +889,43 @@ export function useMaybePdsClient(): Client | null {
 export function useMaybeChatClient(): Client | null {
   const bundle = useContext(BundleContext)
   return bundle?.session ? bundle.chatClient : null
+}
+
+/** Signed-in accounts other than the current one. */
+export function useOtherSignedInAccounts(): SessionAccount[] {
+  return useContext(SecondaryAccountsContext).accounts
+}
+
+/**
+ * Returns a function resolving clients for any signed-in account: the live
+ * session's for the current account, a secondary session's for the others.
+ * Rejects with {@link SecondaryAccountSignedOutError} for an account that is
+ * not signed in.
+ *
+ * Token rotations performed by secondary sessions are persisted to the stored
+ * account, so switching to it later keeps working.
+ */
+export function useGetAccountClients(): (
+  did: string,
+) => Promise<AccountClients> {
+  const bundle = useContext(BundleContext)
+  const {pool, accounts} = useContext(SecondaryAccountsContext)
+  const {currentAccount} = useSession()
+  return async (did: string) => {
+    if (bundle?.session && currentAccount?.did === did) {
+      return {
+        did,
+        appviewClient: bundle.appviewClient,
+        pdsClient: bundle.pdsClient,
+        chatClient: bundle.chatClient,
+      }
+    }
+    const account = accounts.find(a => a.did === did)
+    if (!pool || !account) {
+      throw new SecondaryAccountSignedOutError(did)
+    }
+    return pool.getClients(account)
+  }
 }
 
 /**
