@@ -3,6 +3,21 @@ import {type Metrics} from '#/analytics/metrics'
 
 export type SessionAccount = PersistedAccount
 
+declare const refreshJwtBrand: unique symbol
+/**
+ * A refresh token, as read from an account or session by
+ * {@link refreshJwtOf}. Branded so that an access token or an arbitrary string
+ * cannot be passed where a specific refresh token was observed.
+ */
+export type RefreshJwt = string & {readonly [refreshJwtBrand]: true}
+
+/** The refresh token an account or session holds, if any. */
+export function refreshJwtOf(source: {
+  refreshJwt?: string
+}): RefreshJwt | undefined {
+  return source.refreshJwt as RefreshJwt | undefined
+}
+
 /** Session-change events understood by the reducer and logging hooks. */
 export type AtpSessionEvent = 'update' | 'expired' | 'network-error'
 

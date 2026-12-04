@@ -6,6 +6,7 @@ import {
   type SecondarySessionChange,
   SecondarySessionPool,
 } from '../secondary-sessions'
+import {refreshJwtOf} from '../types'
 import {json, makeAccount, makeMockFetch, type MockFetch} from './mock-fetch'
 
 jest.mock('#/state/events', () => ({
@@ -216,7 +217,7 @@ describe('SecondarySessionPool', () => {
       pool.getClients(makeAccount({accessJwt: 'access-jwt-expired'})),
     ).rejects.toBeInstanceOf(SecondaryAccountSignedOutError)
     expect(onSessionChange).toHaveBeenCalledWith(makeAccount().did, {
-      deadRefreshJwt: 'refresh-jwt',
+      deadRefreshJwt: refreshJwtOf(makeAccount())!,
     })
   })
 
@@ -241,7 +242,7 @@ describe('SecondarySessionPool', () => {
       pool.getClients(makeAccount({refreshJwt: 'refresh-jwt-expired'})),
     ).rejects.toBeInstanceOf(SecondaryAccountSignedOutError)
     expect(onSessionChange).toHaveBeenCalledWith(makeAccount().did, {
-      deadRefreshJwt: 'refresh-jwt-expired',
+      deadRefreshJwt: refreshJwtOf({refreshJwt: 'refresh-jwt-expired'})!,
     })
   })
 })

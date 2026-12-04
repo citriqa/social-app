@@ -3,7 +3,7 @@ import {logger} from '#/lib/notifications/util'
 import {wrapSessionReducerForLogging} from './logging'
 import {type SecondarySessionChange} from './secondary-sessions'
 import {createPublicSessionBundle} from './session-core'
-import {type AtpSessionEvent, type SessionAccount} from './types'
+import {type AtpSessionEvent, refreshJwtOf, type SessionAccount} from './types'
 import {createTemporaryClientsAndResume} from './util'
 
 // Keep session internals outside the reducer's static view of a bundle.
@@ -147,7 +147,7 @@ let reducer = (state: State, action: Action): State => {
       if ('refreshedAccount' in change) {
         nextAccount = change.refreshedAccount
       } else {
-        if (existingAccount.refreshJwt !== change.deadRefreshJwt) {
+        if (refreshJwtOf(existingAccount) !== change.deadRefreshJwt) {
           // Newer tokens were stored since; only the dead ones are cleared.
           return state
         }

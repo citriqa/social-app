@@ -14,7 +14,12 @@ import {
   sessionAccountToSessionData,
   sessionDataToSessionAccount,
 } from './session-data'
-import {type AtpSessionEvent, type SessionAccount} from './types'
+import {
+  type AtpSessionEvent,
+  type RefreshJwt,
+  refreshJwtOf,
+  type SessionAccount,
+} from './types'
 
 /** The clients needed to act on behalf of a signed-in account. */
 export type AccountClients = {
@@ -29,7 +34,9 @@ export type AccountClients = {
  * or the refresh token it was using is dead.
  */
 export type SecondarySessionChange =
-  {refreshedAccount: SessionAccount} | {deadRefreshJwt: string | undefined}
+  | {refreshedAccount: SessionAccount}
+  /** Only stored tokens still equal to this one are cleared. */
+  | {deadRefreshJwt: RefreshJwt}
 
 export type OnSecondarySessionChange = (
   accountDid: string,
@@ -43,14 +50,14 @@ type Entry = {
    * account read before the session's latest rotation reached the store; any
    * token in here is the same session, not one rotated elsewhere.
    */
-  refreshJwts: Set<string | undefined>
+  refreshJwts: Set<RefreshJwt | undefined>
   /** The refresh token the session is using now. */
-  latestRefreshJwt: string | undefined
+  latestRefreshJwt: RefreshJwt | undefined
 }
 
 type PendingEntry = {
   /** The stored refresh token the session is being built from. */
-  refreshJwt: string | undefined
+  refreshJwt: RefreshJwt | undefined
   promise: Promise<Entry>
 }
 
@@ -102,27 +109,28 @@ export class SecondarySessionPool {
   async getClients(account: SessionAccount): Promise<AccountClients> {
     if (!isAccountSignedIn(account)) {
       this.evict(account.did)
-      if (account.refreshJwt) {
+      const expiredRefreshJwt = refreshJwtOf(account)
+      if (expiredRefreshJwt) {
         // Expired by time alone; let the stored account catch up.
-        this.onSessionChange(account.did, {deadRefreshJwt: account.refreshJwt})
+        this.onSessionChange(account.did, {deadRefreshJwt: expiredRefreshJwt})
       }
       throw new SecondaryAccountSignedOutError(account.did)
     }
 
     const existing = this.entries.get(account.did)
-    if (existing?.refreshJwts.has(account.refreshJwt)) {
+    if (existing?.refreshJwts.has(refreshJwtOf(account))) {
       return toClients(account.did, existing.bundle)
     }
 
     let pending = this.pending.get(account.did)
-    if (!pending || pending.refreshJwt !== account.refreshJwt) {
+    if (!pending || pending.refreshJwt !== refreshJwtOf(account)) {
       this.evict(account.did)
       const promise = this.create(account).finally(() => {
         if (this.pending.get(account.did)?.promise === promise) {
           this.pending.delete(account.did)
         }
       })
-      pending = {refreshJwt: account.refreshJwt, promise}
+      pending = {refreshJwt: refreshJwtOf(account), promise}
       this.pending.set(account.did, pending)
     }
     const entry = await pending.promise
@@ -177,10 +185,9 @@ export class SecondarySessionPool {
          * `resume` swallows transient failures and rejects only when the
          * session is definitively invalid, so the stored tokens are dead.
          */
-        if (!isStale()) {
-          this.onSessionChange(account.did, {
-            deadRefreshJwt: account.refreshJwt,
-          })
+        const deadRefreshJwt = refreshJwtOf(account)
+        if (!isStale() && deadRefreshJwt) {
+          this.onSessionChange(account.did, {deadRefreshJwt})
         }
         throw new SecondaryAccountSignedOutError(account.did, {cause: e})
       }
@@ -192,8 +199,11 @@ export class SecondarySessionPool {
     registerBundleKillSwitch(bundle, hooks.kill)
     entry = {
       bundle,
-      refreshJwts: new Set([account.refreshJwt, session.session.refreshJwt]),
-      latestRefreshJwt: session.session.refreshJwt,
+      refreshJwts: new Set([
+        refreshJwtOf(account),
+        refreshJwtOf(session.session),
+      ]),
+      latestRefreshJwt: refreshJwtOf(session.session),
     }
 
     if (isStale()) {
@@ -237,8 +247,8 @@ export class SecondarySessionPool {
       return
     }
     if (event === 'update' && sessionData) {
-      entry.refreshJwts.add(sessionData.refreshJwt)
-      entry.latestRefreshJwt = sessionData.refreshJwt
+      entry.refreshJwts.add(refreshJwtOf(sessionData))
+      entry.latestRefreshJwt = refreshJwtOf(sessionData)
       const refreshedAccount = sessionDataToSessionAccount(
         sessionData,
         sessionData.service,
@@ -249,9 +259,11 @@ export class SecondarySessionPool {
       }
     } else if (event === 'expired') {
       this.evict(did)
-      this.onSessionChange(did, {
-        deadRefreshJwt: sessionData?.refreshJwt ?? entry.latestRefreshJwt,
-      })
+      const deadRefreshJwt =
+        (sessionData && refreshJwtOf(sessionData)) ?? entry.latestRefreshJwt
+      if (deadRefreshJwt) {
+        this.onSessionChange(did, {deadRefreshJwt})
+      }
     }
   }
 }

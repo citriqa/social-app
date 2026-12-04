@@ -3,7 +3,7 @@ import {describe, expect, it, jest} from '@jest/globals'
 
 import {type Action, getInitialState, reducer, type State} from '../reducer'
 import {sessionDataToSessionAccount} from '../session-core'
-import {type SessionAccount} from '../types'
+import {refreshJwtOf, type SessionAccount} from '../types'
 
 jest.mock('jwt-decode', () => ({
   jwtDecode(_token: string) {
@@ -1847,7 +1847,7 @@ describe('session', () => {
         {
           type: 'received-secondary-session-event',
           accountDid: bobAccount.did,
-          change: {deadRefreshJwt: 'bob-refresh-jwt-1'},
+          change: {deadRefreshJwt: refreshJwtOf(bobAccount)!},
         },
       ])
 
@@ -1868,7 +1868,9 @@ describe('session', () => {
         {
           type: 'received-secondary-session-event',
           accountDid: bobAccount.did,
-          change: {deadRefreshJwt: 'bob-refresh-jwt-0'},
+          change: {
+            deadRefreshJwt: refreshJwtOf({refreshJwt: 'bob-refresh-jwt-0'})!,
+          },
         },
       ])
 
@@ -1892,7 +1894,7 @@ describe('session', () => {
         {
           type: 'received-secondary-session-event',
           accountDid: aliceAccount.did,
-          change: {deadRefreshJwt: 'alice-refresh-jwt-1'},
+          change: {deadRefreshJwt: refreshJwtOf(aliceAccount)!},
         },
       ])
 
