@@ -409,6 +409,44 @@
     },
     {
       "files": [
+        "src/view/com/composer/**/*.{ts,tsx}",
+        "src/features/actAsOtherAccount/**/*.{ts,tsx}"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "react",
+                "importNames": [
+                  "React",
+                  "default"
+                ],
+                "message": "React is already in the global type namespace. Use named imports for runtime modules."
+              },
+              {
+                "name": "@sentry/react-native",
+                "message": "Import {Sentry} from '#/logger/sentry/lib' instead. Importing @sentry/react-native directly (especially as `import * as Sentry`) defeats Metro tree-shaking and pulls ~180KB of dead weight into the web bundle."
+              },
+              {
+                "name": "#/state/session",
+                "importNames": [
+                  "useAppviewClient",
+                  "usePdsClient",
+                  "useChatClient",
+                  "useMaybePdsClient",
+                  "useMaybeChatClient"
+                ],
+                "message": "Code here can act as an account other than the current one. Get clients with useGetAccountClients() for a named account, so the account is always explicit."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
         "src/logger/sentry/**/*.ts",
         "src/logger/__tests__/logger.test.ts"
       ],

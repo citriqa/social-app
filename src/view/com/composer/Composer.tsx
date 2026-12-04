@@ -102,8 +102,6 @@ import {accountResolveLinkQueryOptions} from '#/state/queries/resolve-link'
 import {
   SecondaryAccountSignedOutError,
   type SessionAccount,
-  useAppviewClient,
-  useChatClient,
   useGetAccountClients,
   useSession,
 } from '#/state/session'
@@ -314,8 +312,12 @@ const ComposePostInner = ({
   const {currentAccount} = useSession()
   const t = useTheme()
   const ax = useAnalytics()
-  const client = useAppviewClient()
-  const chatClient = useChatClient()
+  /*
+   * What was just published is read back for the screens the current account
+   * is looking at, so as the current account, whichever account posted.
+   */
+  const getCurrentAccountAppview = async () =>
+    (await getAccountClients(currentAccount!.did)).appviewClient
   const queryClient = useQueryClient()
   const getAccountClients = useGetAccountClients()
   const postingAccountControl = Dialog.useDialogControl()
@@ -1347,9 +1349,7 @@ const ComposePostInner = ({
           replyTo: replyTo?.uri,
           onStateChange: setPublishingStage,
           langs: currentLanguages,
-          appviewClient: postingClients.appviewClient,
-          chatClient: postingClients.chatClient,
-          pdsClient: postingClients.pdsClient,
+          clients: postingClients,
         })
       ).uris[0]
 
@@ -1374,7 +1374,8 @@ const ComposePostInner = ({
             5,
             _e => true,
             async () => {
-              const res = await client.call(
+              const appview = await getCurrentAccountAppview()
+              const res = await appview.call(
                 app.bsky.unspecced.getPostThreadV2,
                 {
                   anchor: postUri! as AtUriString,
@@ -1507,18 +1508,32 @@ const ComposePostInner = ({
     setLangPrefs.savePostLanguageToHistory(fromPostLanguages(currentLanguages))
     if (initQuote) {
       // We want to wait for the quote count to update before we call `onPost`, which will refetch data
-      void whenAppViewReady(client, initQuote.uri, res => {
-        const anchor = res?.thread.at(0)
-        if (
-          bsky.isType(app.bsky.unspecced.defs.threadItemPost, anchor?.value) &&
-          anchor.value.post.quoteCount !== initQuote.quoteCount
-        ) {
+      void getCurrentAccountAppview()
+        .then(appview =>
+          whenAppViewReady(appview, initQuote.uri, res => {
+            const anchor = res?.thread.at(0)
+            if (
+              bsky.isType(
+                app.bsky.unspecced.defs.threadItemPost,
+                anchor?.value,
+              ) &&
+              anchor.value.post.quoteCount !== initQuote.quoteCount
+            ) {
+              onPost?.(postUri)
+              onPostSuccess?.(postSuccessData)
+              return true
+            }
+            return false
+          }),
+        )
+        .catch(e => {
+          logger.warn('composer: could not wait for the quoted post', {
+            safeMessage: e,
+          })
+          // The post went out; refresh the screens anyway.
           onPost?.(postUri)
           onPostSuccess?.(postSuccessData)
-          return true
-        }
-        return false
-      })
+        })
     } else {
       onPost?.(postUri)
       onPostSuccess?.(postSuccessData)
@@ -1554,8 +1569,6 @@ const ComposePostInner = ({
   }, [
     l,
     ax,
-    client,
-    chatClient,
     postingAccount,
     canPost,
     isPublishing,

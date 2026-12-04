@@ -33,7 +33,7 @@ const mockGetProfile = jest.fn((_method: unknown, _params: {actor: string}) =>
 const mockGetAccountClients = jest.fn((did: string) =>
   Promise.resolve({
     did,
-    appviewClient: `appview:${did}`,
+    appviewClient: {call: mockGetProfile},
     pdsClient: `pds:${did}`,
     chatClient: `chat:${did}`,
   }),
@@ -50,7 +50,6 @@ jest.mock('#/state/session', () => {
   return {
     SecondaryAccountSignedOutError,
     useSession: () => ({currentAccount: alice}),
-    useAppviewClient: () => ({call: mockGetProfile}),
     useOtherSignedInAccounts: () => mockOtherAccounts,
     useGetAccountClients: () => mockGetAccountClients,
   }
@@ -133,6 +132,8 @@ describe('usePostingAccount', () => {
     expect(mockGetProfile).toHaveBeenCalledWith(expect.anything(), {
       actor: carol.did,
     })
+    // Read as the account being checked.
+    expect(mockGetAccountClients).toHaveBeenCalledWith(carol.did)
   })
 
   it('accepts an unverified account created before the requirement', async () => {

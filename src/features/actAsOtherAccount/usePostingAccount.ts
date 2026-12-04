@@ -9,7 +9,6 @@ import {useCheckEmailConfirmed} from '#/state/service-config'
 import {
   SecondaryAccountSignedOutError,
   type SessionAccount,
-  useAppviewClient,
   useGetAccountClients,
   useOtherSignedInAccounts,
   useSession,
@@ -28,7 +27,6 @@ export function usePostingAccount() {
   const [selectedDid, setSelectedDid] = useState<DidString>()
   const checkEmailConfirmed = useCheckEmailConfirmed()
   const queryClient = useQueryClient()
-  const appviewClient = useAppviewClient()
 
   /*
    * A selected account that has since signed out or been removed is kept
@@ -69,10 +67,13 @@ export function usePostingAccount() {
           const profile = await queryClient.fetchQuery({
             queryKey: profileQueryKey(next.did),
             staleTime: STALE.SECONDS.THIRTY,
-            queryFn: () =>
-              appviewClient.call(app.bsky.actor.getProfile, {
+            queryFn: async () => {
+              // Read as the account itself, which also proves its session works.
+              const {appviewClient} = await getAccountClients(next.did)
+              return appviewClient.call(app.bsky.actor.getProfile, {
                 actor: next.did,
-              }),
+              })
+            },
           })
           if (
             accountNeedsEmailVerification({

@@ -8,7 +8,8 @@ import {
 import {until} from '#/lib/async/until'
 import {isNetworkError} from '#/lib/strings/errors'
 import {matchXrpcError} from '#/lib/xrpc-error'
-import {useAppviewClient, useGetAccountClients} from '#/state/session'
+import {createViewerQueryKey} from '#/state/queries/util'
+import {useGetAccountClients, useSession} from '#/state/session'
 import {type ComposerState} from '#/view/com/composer/state/composer'
 import {useAnalytics} from '#/analytics'
 import {getDeviceId} from '#/analytics/identifiers'
@@ -18,20 +19,25 @@ import {composerStateToDraft, draftViewToSummary} from './api'
 import {logger} from './logger'
 import * as storage from './storage'
 
-const DRAFTS_QUERY_KEY = ['drafts']
+const DRAFTS_QUERY_KEY_ROOT = 'drafts'
+/** Every account's drafts lists. */
+const DRAFTS_QUERY_KEY = [DRAFTS_QUERY_KEY_ROOT]
 
 /**
  * Hook to list all drafts for the current account
  */
 export function useDraftsQuery() {
-  const client = useAppviewClient()
+  const {currentAccount} = useSession()
+  const getAccountClients = useGetAccountClients()
   const ax = useAnalytics()
+  const did = currentAccount!.did
 
   return useInfiniteQuery({
-    queryKey: DRAFTS_QUERY_KEY,
+    queryKey: createViewerQueryKey(DRAFTS_QUERY_KEY_ROOT, {viewer: did}),
     queryFn: async ({pageParam}) => {
       // Ensure media cache is populated before checking which media exists
       await storage.ensureMediaCachePopulated()
+      const {appviewClient: client} = await getAccountClients(did)
       const data = await client.call(app.bsky.draft.getDrafts, {
         cursor: pageParam,
       })
@@ -285,7 +291,8 @@ export function useSaveDraftMutation() {
  * Takes the full draft data to avoid re-fetching for media cleanup.
  */
 export function useDeleteDraftMutation() {
-  const client = useAppviewClient()
+  const {currentAccount} = useSession()
+  const getAccountClients = useGetAccountClients()
   const queryClient = useQueryClient()
 
   return useMutation({
@@ -295,6 +302,10 @@ export function useDeleteDraftMutation() {
       draftId: string
       draft: app.bsky.draft.defs.Draft
     }) => {
+      // The drafts list, and so any draft deleted from it, is the current account's.
+      const {appviewClient: client} = await getAccountClients(
+        currentAccount!.did,
+      )
       // Delete from server first - if this fails, we keep local media for retry
       await client.call(app.bsky.draft.deleteDraft, {id: draftId})
     },
