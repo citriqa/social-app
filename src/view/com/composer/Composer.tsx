@@ -406,9 +406,13 @@ const ComposePostInner = ({
       initQuoteUri: initQuote?.uri ?? initQuoteUri,
       initText,
       initMention,
-      initInteractionSettings: preferences
-        ? {status: 'ready', value: preferences.postInteractionSettings}
-        : {status: 'loading'},
+      initInteractionSettings: {
+        // A new composer posts as the current account.
+        account: currentAccount!.did,
+        settings: preferences
+          ? {status: 'ready', value: preferences.postInteractionSettings}
+          : {status: 'loading'},
+      },
     },
     createComposerState,
   )
@@ -535,10 +539,11 @@ const ComposePostInner = ({
     if (loadedPostingInteractionSettings) {
       composerDispatch({
         type: 'apply_default_interaction_settings',
+        account: postingAccount.did!,
         settings: loadedPostingInteractionSettings,
       })
     }
-  }, [loadedPostingInteractionSettings, composerDispatch])
+  }, [loadedPostingInteractionSettings, postingAccount.did, composerDispatch])
 
   /**
    * The thread with the posting account's default reply and quote settings,
@@ -547,8 +552,20 @@ const ComposePostInner = ({
    */
   const withPostingDefaults = useNonReactiveCallback(
     async (state: ComposerState, threadToSend: ThreadDraft) => {
-      if (state.hasChosenInteractionSettings) {
-        return threadToSend
+      const origin = state.interactionSettingsOrigin
+      switch (origin.type) {
+        case 'chosen':
+          return threadToSend
+        case 'defaults':
+          if (origin.account === postingAccount.did) {
+            return threadToSend
+          }
+          // Another account's defaults: replace them below.
+          break
+        case 'placeholder':
+          break
+        default:
+          origin satisfies never
       }
       let settings
       try {
@@ -564,11 +581,17 @@ const ComposePostInner = ({
     const handle = sanitizeHandle(account.handle, '@')
     try {
       const result = await postingAccount.select(account)
-      if (result === 'needs-email-verification') {
-        Toast.show(
-          l`${handle} needs to verify its email before it can post. Switch to ${handle} to verify it.`,
-          {type: 'warning'},
-        )
+      switch (result) {
+        case 'selected':
+          break
+        case 'needs-email-verification':
+          Toast.show(
+            l`${handle} needs to verify its email before it can post. Switch to ${handle} to verify it.`,
+            {type: 'warning'},
+          )
+          break
+        default:
+          result satisfies never
       }
     } catch (e) {
       logger.warn('composer: could not check the posting account', {
@@ -1141,9 +1164,12 @@ const ComposePostInner = ({
   const handleClearComposer = useCallback(() => {
     composerDispatch({
       type: 'clear',
-      initInteractionSettings: postingInteractionSettings,
+      initInteractionSettings: {
+        account: postingAccount.did!,
+        settings: postingInteractionSettings,
+      },
     })
-  }, [composerDispatch, postingInteractionSettings])
+  }, [composerDispatch, postingAccount.did, postingInteractionSettings])
 
   const insets = useSafeAreaInsets()
   const viewStyles = useMemo(

@@ -1,6 +1,10 @@
 import {type ImagePickerAsset} from 'expo-image-picker'
 import {type UriString} from '@atproto/lex'
-import {type AtUriString, toDatetimeString} from '@atproto/syntax'
+import {
+  type AtUriString,
+  type DidString,
+  toDatetimeString,
+} from '@atproto/syntax'
 import {RichText} from '@bsky/sdk/richtext'
 import {nanoid} from 'nanoid/non-secure'
 
@@ -120,16 +124,30 @@ export type ComposerState = {
   draftAccountDid?: string
   /** Whether the composer has been modified since loading a draft. */
   isDirty: boolean
-  /**
-   * Whether the reply and quote settings were chosen explicitly, by the user
-   * or by a restored draft. Until then they follow the posting account's
-   * defaults.
-   */
-  hasChosenInteractionSettings: boolean
+  /** Where the thread's reply and quote settings came from. */
+  interactionSettingsOrigin: InteractionSettingsOrigin
   /** Map of localId -> loaded media path/URL for the current draft. Used for re-saving without re-copying media. */
   loadedMediaMap?: Map<string, string>
   /** Set of original localRef paths from the draft being edited. Used to identify orphaned media on save. */
   originalLocalRefs?: Set<string>
+}
+
+/**
+ * Where the thread's reply and quote settings came from. Until they are
+ * chosen, they follow the posting account's defaults.
+ */
+export type InteractionSettingsOrigin =
+  /** Shown while the defaults load; never published. */
+  | {type: 'placeholder'}
+  /** The defaults of this account. */
+  | {type: 'defaults'; account: DidString}
+  /** Chosen by the user, or restored from a draft. */
+  | {type: 'chosen'}
+
+/** An account's default interaction settings, which may still be loading. */
+export type AccountInteractionSettings = {
+  account: DidString
+  settings: Loadable<app.bsky.actor.defs.PostInteractionSettingsPref>
 }
 
 export type ComposerAction =
@@ -166,11 +184,12 @@ export type ComposerAction =
     }
   | {
       type: 'clear'
-      initInteractionSettings: Loadable<app.bsky.actor.defs.PostInteractionSettingsPref>
+      initInteractionSettings: AccountInteractionSettings
     }
   | {
       /** Applies an account's defaults unless settings were chosen. */
       type: 'apply_default_interaction_settings'
+      account: DidString
       settings: app.bsky.actor.defs.PostInteractionSettingsPref
     }
   | {
@@ -214,7 +233,7 @@ export function composerReducer(
       return {
         ...state,
         isDirty: true,
-        hasChosenInteractionSettings: true,
+        interactionSettingsOrigin: {type: 'chosen'},
         thread: {
           ...state.thread,
           postgate: action.postgate,
@@ -225,7 +244,7 @@ export function composerReducer(
       return {
         ...state,
         isDirty: true,
-        hasChosenInteractionSettings: true,
+        interactionSettingsOrigin: {type: 'chosen'},
         thread: {
           ...state.thread,
           threadgate: action.threadgate,
@@ -335,7 +354,7 @@ export function composerReducer(
         draftId,
         draftAccountDid,
         isDirty: false,
-        hasChosenInteractionSettings: true,
+        interactionSettingsOrigin: {type: 'chosen'},
         loadedMediaMap: loadedMedia,
         originalLocalRefs,
         thread: {
@@ -363,11 +382,12 @@ export function composerReducer(
       })
     }
     case 'apply_default_interaction_settings': {
-      if (state.hasChosenInteractionSettings) {
+      if (state.interactionSettingsOrigin.type === 'chosen') {
         return state
       }
       return {
         ...state,
+        interactionSettingsOrigin: {type: 'defaults', account: action.account},
         thread: {
           ...state.thread,
           ...createInteractionGates(action.settings),
@@ -666,7 +686,7 @@ export function createComposerState({
   initImageUris: ComposerOpts['imageUris']
   initQuoteUri: string | undefined
   /** The posting account's defaults, which may still be loading. */
-  initInteractionSettings: Loadable<app.bsky.actor.defs.PostInteractionSettingsPref>
+  initInteractionSettings: AccountInteractionSettings
 }): ComposerState {
   let media: ImagesMedia | GalleryMedia | undefined
   if (initImageUris?.length) {
@@ -763,7 +783,10 @@ export function createComposerState({
     activePostIndex: 0,
     mutableNeedsFocusActive: false,
     isDirty: false,
-    hasChosenInteractionSettings: false,
+    interactionSettingsOrigin:
+      initInteractionSettings.settings.status === 'ready'
+        ? {type: 'defaults', account: initInteractionSettings.account}
+        : {type: 'placeholder'},
     thread: {
       posts: [
         {
@@ -779,21 +802,20 @@ export function createComposerState({
         },
       ],
       ...createInteractionGates(
-        initInteractionSettings.status === 'ready'
-          ? initInteractionSettings.value
-          : SETTINGS_UNTIL_DEFAULTS_LOAD,
+        initInteractionSettings.settings.status === 'ready'
+          ? initInteractionSettings.settings.value
+          : PLACEHOLDER_SETTINGS,
       ),
     },
   }
 }
 
 /**
- * Shown until the posting account's defaults load. Never published as such:
- * `hasChosenInteractionSettings` is false, so the defaults replace them when
- * they arrive and are awaited before publishing or saving.
+ * Shown until the posting account's defaults load, with a `placeholder`
+ * origin: the defaults replace them when they arrive, and are awaited before
+ * publishing or saving.
  */
-const SETTINGS_UNTIL_DEFAULTS_LOAD: app.bsky.actor.defs.PostInteractionSettingsPref =
-  {}
+const PLACEHOLDER_SETTINGS: app.bsky.actor.defs.PostInteractionSettingsPref = {}
 
 /** The thread's reply and quote gates for an account's default settings. */
 export function createInteractionGates(

@@ -43,7 +43,7 @@ export function useActAsOtherAccount({
     actionKind: PostInteractionAsAccountKind,
     active: boolean,
     handle: string,
-  ) => {
+  ): string => {
     switch (actionKind) {
       case 'like':
         return active ? l`Liked as ${handle}` : l`Removed like as ${handle}`
@@ -61,7 +61,7 @@ export function useActAsOtherAccount({
   const failureMessage = (
     actionKind: PostInteractionAsAccountKind,
     handle: string,
-  ) => {
+  ): string => {
     switch (actionKind) {
       case 'like':
         return l`Couldn’t update like as ${handle}`

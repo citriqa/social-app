@@ -18,13 +18,16 @@ jest.mock('#/state/queries/threadgate', () => ({
   threadgateRecordToAllowUISetting: jest.fn(() => []),
 }))
 
+const ALICE = 'did:plc:alice' as const
+const BOB = 'did:plc:bob' as const
+
 function createState() {
   return createComposerState({
     initText: undefined,
     initMention: undefined,
     initImageUris: undefined,
     initQuoteUri: undefined,
-    initInteractionSettings: {status: 'loading'},
+    initInteractionSettings: {account: ALICE, settings: {status: 'loading'}},
   })
 }
 
@@ -71,7 +74,7 @@ describe('createComposerState', () => {
       initMention: undefined,
       initImageUris: undefined,
       initQuoteUri: quoteUri,
-      initInteractionSettings: {status: 'loading'},
+      initInteractionSettings: {account: ALICE, settings: {status: 'loading'}},
     })
 
     expect(state.thread.posts[0].embed.quote).toEqual({
@@ -86,7 +89,7 @@ describe('createComposerState', () => {
       initMention: undefined,
       initImageUris: undefined,
       initQuoteUri: quoteUri,
-      initInteractionSettings: {status: 'loading'},
+      initInteractionSettings: {account: ALICE, settings: {status: 'loading'}},
     })
 
     expect(state.thread.posts[0].embed.quote?.uri).toBe(
@@ -120,12 +123,14 @@ describe('default interaction settings', () => {
 
     state = composerReducer(state, {
       type: 'apply_default_interaction_settings',
+      account: ALICE,
       settings: followersOnly,
     })
     expect(state.thread.threadgate).toEqual(followersOnly.threadgateAllowRules)
 
     state = composerReducer(state, {
       type: 'apply_default_interaction_settings',
+      account: ALICE,
       settings: nobody,
     })
     expect(state.thread.threadgate).toEqual([])
@@ -144,6 +149,7 @@ describe('default interaction settings', () => {
 
     state = composerReducer(state, {
       type: 'apply_default_interaction_settings',
+      account: ALICE,
       settings: followersOnly,
     })
 
@@ -164,6 +170,7 @@ describe('default interaction settings', () => {
 
     state = composerReducer(state, {
       type: 'apply_default_interaction_settings',
+      account: ALICE,
       settings: followersOnly,
     })
 
@@ -179,14 +186,31 @@ describe('default interaction settings', () => {
     })
     state = composerReducer(state, {
       type: 'clear',
-      initInteractionSettings: {status: 'loading'},
+      initInteractionSettings: {account: ALICE, settings: {status: 'loading'}},
     })
 
     state = composerReducer(state, {
       type: 'apply_default_interaction_settings',
+      account: ALICE,
       settings: followersOnly,
     })
 
     expect(state.thread.threadgate).toEqual(followersOnly.threadgateAllowRules)
+  })
+
+  it('record whose defaults are applied', () => {
+    let state = createState()
+    expect(state.interactionSettingsOrigin).toEqual({type: 'placeholder'})
+
+    state = composerReducer(state, {
+      type: 'apply_default_interaction_settings',
+      account: BOB,
+      settings: nobody,
+    })
+
+    expect(state.interactionSettingsOrigin).toEqual({
+      type: 'defaults',
+      account: BOB,
+    })
   })
 })

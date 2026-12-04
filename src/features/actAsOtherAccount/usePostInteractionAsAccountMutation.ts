@@ -11,6 +11,11 @@ export type PostInteractionAsAccountVariables = {
   account: SessionAccount
   kind: PostInteractionAsAccountKind
   post: {uri: string; cid: string}
+  /**
+   * Not accepted: `via` credits the repost the current account saw the post
+   * through, which the acting account did not.
+   */
+  via?: never
 }
 
 export type PostInteractionAsAccountResult = {
@@ -34,9 +39,6 @@ export class PostNotVisibleToAccountError extends Error {
  * so that account's own view of the post decides whether this adds or removes
  * the interaction. The current account's caches are left untouched: its own
  * viewer state does not change, and counts catch up on the next fetch.
- *
- * No `via` is recorded: it credits the repost the current account saw the post
- * through, which the other account did not.
  */
 export function usePostInteractionAsAccountMutation() {
   const getAccountClients = useGetAccountClients()
@@ -45,7 +47,11 @@ export function usePostInteractionAsAccountMutation() {
     Error,
     PostInteractionAsAccountVariables
   >({
-    mutationFn: async ({account, kind, post}) => {
+    mutationFn: async ({
+      account,
+      kind,
+      post,
+    }): Promise<PostInteractionAsAccountResult> => {
       const {appviewClient, pdsClient} = await getAccountClients(account.did)
       const uri = post.uri as AtUriString
       const {posts} = await appviewClient.call(app.bsky.feed.getPosts, {
