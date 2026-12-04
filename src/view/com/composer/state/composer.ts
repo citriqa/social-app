@@ -4,6 +4,7 @@ import {type AtUriString, toDatetimeString} from '@atproto/syntax'
 import {RichText} from '@bsky/sdk/richtext'
 import {nanoid} from 'nanoid/non-secure'
 
+import {type Loadable} from '#/lib/loadable'
 import {type VideoTelemetry} from '#/lib/media/video/telemetry'
 import {type SelfLabel} from '#/lib/moderation'
 import {insertMentionAt} from '#/lib/strings/mention-manip'
@@ -165,13 +166,12 @@ export type ComposerAction =
     }
   | {
       type: 'clear'
-      initInteractionSettings:
-        app.bsky.actor.defs.PostInteractionSettingsPref | undefined
+      initInteractionSettings: Loadable<app.bsky.actor.defs.PostInteractionSettingsPref>
     }
   | {
       /** Applies an account's defaults unless settings were chosen. */
       type: 'apply_default_interaction_settings'
-      settings: app.bsky.actor.defs.PostInteractionSettingsPref | undefined
+      settings: app.bsky.actor.defs.PostInteractionSettingsPref
     }
   | {
       type: 'mark_saved'
@@ -665,8 +665,8 @@ export function createComposerState({
   initMention: string | undefined
   initImageUris: ComposerOpts['imageUris']
   initQuoteUri: string | undefined
-  initInteractionSettings:
-    app.bsky.actor.defs.PostInteractionSettingsPref | undefined
+  /** The posting account's defaults, which may still be loading. */
+  initInteractionSettings: Loadable<app.bsky.actor.defs.PostInteractionSettingsPref>
 }): ComposerState {
   let media: ImagesMedia | GalleryMedia | undefined
   if (initImageUris?.length) {
@@ -778,25 +778,37 @@ export function createComposerState({
           },
         },
       ],
-      ...createInteractionGates(initInteractionSettings),
+      ...createInteractionGates(
+        initInteractionSettings.status === 'ready'
+          ? initInteractionSettings.value
+          : SETTINGS_UNTIL_DEFAULTS_LOAD,
+      ),
     },
   }
 }
 
+/**
+ * Shown until the posting account's defaults load. Never published as such:
+ * `hasChosenInteractionSettings` is false, so the defaults replace them when
+ * they arrive and are awaited before publishing or saving.
+ */
+const SETTINGS_UNTIL_DEFAULTS_LOAD: app.bsky.actor.defs.PostInteractionSettingsPref =
+  {}
+
 /** The thread's reply and quote gates for an account's default settings. */
 export function createInteractionGates(
-  settings: app.bsky.actor.defs.PostInteractionSettingsPref | undefined,
+  settings: app.bsky.actor.defs.PostInteractionSettingsPref,
 ): Pick<ThreadDraft, 'postgate' | 'threadgate'> {
   return {
     postgate: createPostgateRecord({
       post: '',
-      embeddingRules: settings?.postgateEmbeddingRules || [],
+      embeddingRules: settings.postgateEmbeddingRules || [],
     }),
     threadgate: threadgateRecordToAllowUISetting({
       $type: 'app.bsky.feed.threadgate',
       post: '' as AtUriString,
       createdAt: toDatetimeString(new Date()),
-      allow: settings?.threadgateAllowRules,
+      allow: settings.threadgateAllowRules,
     }),
   }
 }

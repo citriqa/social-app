@@ -1,8 +1,9 @@
-import {type AtIdentifierString} from '@atproto/syntax'
+import {type AtIdentifierString, type DidString} from '@atproto/syntax'
 import {type QueryClient, useQuery} from '@tanstack/react-query'
 
 import {accumulate} from '#/lib/async/accumulate'
 import {STALE} from '#/state/queries'
+import {createViewerQueryKey, type QueryViewer} from '#/state/queries/util'
 import {
   useAppviewClient,
   useGetAccountClients,
@@ -14,8 +15,8 @@ export type MyListsFilter =
   'all' | 'curate' | 'mod' | 'all-including-subscribed'
 
 const RQKEY_ROOT = 'my-lists'
-export const RQKEY = (filter: MyListsFilter, accountDid?: string) =>
-  accountDid ? [RQKEY_ROOT, filter, accountDid] : [RQKEY_ROOT, filter]
+export const RQKEY = (filter: MyListsFilter, viewer: QueryViewer) =>
+  createViewerQueryKey(RQKEY_ROOT, {filter, viewer})
 
 export function useMyListsQuery(
   filter: MyListsFilter,
@@ -23,7 +24,7 @@ export function useMyListsQuery(
     accountDid,
   }: {
     /** Whose lists to load, when not the current account's. */
-    accountDid?: string
+    accountDid?: DidString
   } = {},
 ) {
   const {currentAccount} = useSession()
@@ -34,7 +35,7 @@ export function useMyListsQuery(
   const actor = otherDid ?? currentAccount?.did
   return useQuery<app.bsky.graph.defs.ListView[]>({
     staleTime: STALE.MINUTES.ONE,
-    queryKey: RQKEY(filter, otherDid),
+    queryKey: RQKEY(filter, actor ?? 'logged-out'),
     async queryFn() {
       const client = otherDid
         ? (await getAccountClients(otherDid)).appviewClient
@@ -110,7 +111,8 @@ export function useMyListsQuery(
 
 export function invalidate(qc: QueryClient, filter?: MyListsFilter) {
   if (filter) {
-    qc.invalidateQueries({queryKey: RQKEY(filter)})
+    // Every viewer's lists for this filter.
+    qc.invalidateQueries({queryKey: [RQKEY_ROOT, {filter}]})
   } else {
     qc.invalidateQueries({queryKey: [RQKEY_ROOT]})
   }

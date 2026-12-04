@@ -119,15 +119,20 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
       const path = postUriToRelativePath(opts.quote.uri)
       if (path) {
         const appUrl = toBskyAppUrl(path)
-        precacheResolveLinkQuery(queryClient, appUrl, currentAccount?.did, {
-          type: 'record',
-          kind: 'post',
-          record: {
-            cid: opts.quote.cid,
-            uri: opts.quote.uri,
+        precacheResolveLinkQuery(
+          queryClient,
+          appUrl,
+          currentAccount?.did ?? 'logged-out',
+          {
+            type: 'record',
+            kind: 'post',
+            record: {
+              cid: opts.quote.cid,
+              uri: opts.quote.uri,
+            },
+            view: opts.quote,
           },
-          view: opts.quote,
-        })
+        )
       }
     }
     const author = opts.replyTo?.author || opts.quote?.author

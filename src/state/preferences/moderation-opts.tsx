@@ -7,11 +7,12 @@ import {
 } from '@bsky/sdk/moderation'
 import {useQuery} from '@tanstack/react-query'
 
+import {type Loadable} from '#/lib/loadable'
 import {useHiddenPosts, useLabelDefinitions} from '#/state/preferences'
 import {STALE} from '#/state/queries'
 import {useAccountPreferencesQuery} from '#/state/queries/account-preferences'
 import {DEFAULT_LOGGED_OUT_LABEL_PREFERENCES} from '#/state/queries/preferences/const'
-import {createQueryKey} from '#/state/queries/util'
+import {createViewerQueryKey} from '#/state/queries/util'
 import {useGetAccountClients, useSession} from '#/state/session'
 import {prefetchAgeAssuranceServerData} from '#/ageAssurance/data'
 import {unsafeGetAndComputeAgeAssurance} from '#/ageAssurance/state'
@@ -28,12 +29,12 @@ moderationOptsContext.displayName = 'ModerationOptsContext'
 /**
  * Replaces the viewer's moderation settings for everything below it: in the
  * moderation playground (`DebugMod`), with made-up settings, and in the
- * composer, with the settings of the account posting. `opts` is `undefined`
- * while they load, which consumers treat as they do the app's own initial load
- * rather than falling back to the current account's settings.
+ * composer, with the settings of the account posting. Until they are ready,
+ * consumers see no settings, as during the app's own initial load, rather
+ * than falling back to the current account's.
  */
 export const moderationOptsOverrideContext = createContext<
-  {opts: ModerationOpts | undefined} | undefined
+  Loadable<ModerationOpts> | undefined
 >(undefined)
 moderationOptsOverrideContext.displayName = 'ModerationOptsOverrideContext'
 
@@ -45,7 +46,10 @@ moderationOptsOverrideContext.displayName = 'ModerationOptsOverrideContext'
 export function useModerationOpts() {
   const override = useContext(moderationOptsOverrideContext)
   const moderationOpts = useContext(moderationOptsContext)
-  return override ? override.opts : moderationOpts
+  if (override) {
+    return override.status === 'ready' ? override.value : undefined
+  }
+  return moderationOpts
 }
 
 export function Provider({children}: React.PropsWithChildren<{}>) {
@@ -89,25 +93,27 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
 }
 
 /**
- * Moderation settings as another signed-in account would have them: its own
- * moderation preferences, labelers and age assurance, read through its own
- * session. `undefined` while any of those load. For the current account, this
- * is {@link useModerationOpts}.
+ * Moderation settings as a signed-in account would have them. For another
+ * account: its own moderation preferences, labelers and age assurance, read
+ * through its own session. For the current account: {@link useModerationOpts}.
  */
 export function useModerationOptsForAccount(
-  did: string | undefined,
-): ModerationOpts | undefined {
+  did: DidString | undefined,
+): Loadable<ModerationOpts> {
   const {currentAccount} = useSession()
   const isOtherAccount = !!did && did !== currentAccount?.did
   const currentOpts = useModerationOpts()
   const hiddenPosts = useHiddenPosts()
   const getAccountClients = useGetAccountClients()
 
-  const {data: preferences} = useAccountPreferencesQuery({
+  const preferencesQuery = useAccountPreferencesQuery({
     did: isOtherAccount ? did : undefined,
   })
-  const {data: ageAssurance} = useQuery({
-    queryKey: createQueryKey('ageAssuranceForAccount', {did}),
+  const preferences = preferencesQuery.data
+  const ageAssuranceQuery = useQuery({
+    queryKey: createViewerQueryKey('ageAssuranceForAccount', {
+      viewer: did ?? 'logged-out',
+    }),
     enabled: isOtherAccount,
     staleTime: STALE.MINUTES.ONE,
     async queryFn() {
@@ -119,10 +125,14 @@ export function useModerationOptsForAccount(
       return unsafeGetAndComputeAgeAssurance({did: did!})
     },
   })
+  const ageAssurance = ageAssuranceQuery.data
   const labelerDids =
     preferences?.moderationPrefs.labelers.map(labeler => labeler.did) ?? []
-  const {data: labelers} = useQuery({
-    queryKey: createQueryKey('labelersForAccount', {did, labelerDids}),
+  const labelersQuery = useQuery({
+    queryKey: createViewerQueryKey('labelersForAccount', {
+      viewer: did ?? 'logged-out',
+      labelerDids,
+    }),
     enabled: isOtherAccount && labelerDids.length > 0,
     staleTime: STALE.MINUTES.ONE,
     async queryFn() {
@@ -134,12 +144,21 @@ export function useModerationOptsForAccount(
       return res.views as app.bsky.labeler.defs.LabelerViewDetailed[]
     },
   })
+  const labelers = labelersQuery.data
 
   if (!isOtherAccount) {
     return currentOpts
+      ? {status: 'ready', value: currentOpts}
+      : {status: 'loading'}
+  }
+  const failedQuery = [preferencesQuery, ageAssuranceQuery, labelersQuery].find(
+    query => query.isError,
+  )
+  if (failedQuery) {
+    return {status: 'error', error: failedQuery.error}
   }
   if (!preferences || !ageAssurance || (labelerDids.length > 0 && !labelers)) {
-    return undefined
+    return {status: 'loading'}
   }
   // The same age assurance gate the current account's preferences go through.
   const isAgeRestricted =
@@ -148,8 +167,8 @@ export function useModerationOptsForAccount(
   const moderationPrefs = isAgeRestricted
     ? makeAgeRestrictedModerationPrefs(preferences.moderationPrefs)
     : preferences.moderationPrefs
-  return {
-    userDid: did as DidString,
+  const opts: ModerationOpts = {
+    userDid: did,
     prefs: {
       ...moderationPrefs,
       labelers: moderationPrefs.labelers.length
@@ -168,4 +187,5 @@ export function useModerationOptsForAccount(
       ]),
     ),
   }
+  return {status: 'ready', value: opts}
 }

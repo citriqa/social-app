@@ -1,13 +1,14 @@
+import {type DidString} from '@atproto/syntax'
 import {getPreferences} from '@bsky/sdk'
 import {queryOptions, useQuery} from '@tanstack/react-query'
 
 import {STALE} from '#/state/queries'
-import {createQueryKey} from '#/state/queries/util'
+import {createViewerQueryKey} from '#/state/queries/util'
 import {useGetAccountClients} from '#/state/session'
 
 const accountPreferencesQueryKeyRoot = 'accountPreferences'
-export const createAccountPreferencesQueryKey = (did: string) =>
-  createQueryKey(accountPreferencesQueryKeyRoot, {did})
+export const createAccountPreferencesQueryKey = (did: DidString) =>
+  createViewerQueryKey(accountPreferencesQueryKeyRoot, {viewer: did})
 
 /**
  * A signed-in account's preferences, read through its own session.
@@ -18,7 +19,7 @@ export const createAccountPreferencesQueryKey = (did: string) =>
  */
 export function accountPreferencesQueryOptions(
   getAccountClients: ReturnType<typeof useGetAccountClients>,
-  did: string,
+  did: DidString,
 ) {
   return queryOptions({
     queryKey: createAccountPreferencesQueryKey(did),
@@ -30,10 +31,17 @@ export function accountPreferencesQueryOptions(
   })
 }
 
-export function useAccountPreferencesQuery({did}: {did: string | undefined}) {
+export function useAccountPreferencesQuery({
+  did,
+}: {
+  did: DidString | undefined
+}) {
   const getAccountClients = useGetAccountClients()
   return useQuery({
-    ...accountPreferencesQueryOptions(getAccountClients, did ?? ''),
+    ...accountPreferencesQueryOptions(
+      getAccountClients,
+      did ?? ('' as DidString),
+    ),
     enabled: !!did,
   })
 }

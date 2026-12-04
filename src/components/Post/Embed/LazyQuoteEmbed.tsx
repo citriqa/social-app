@@ -1,5 +1,6 @@
 import {useMemo} from 'react'
 import {View} from 'react-native'
+import {type DidString} from '@atproto/syntax'
 
 import {createEmbedViewRecordFromPost} from '#/state/queries/postgate/util'
 import {useResolveLinkQuery} from '#/state/queries/resolve-link'
@@ -13,7 +14,7 @@ export function LazyQuoteEmbed({
 }: {
   uri: string
   /** Resolve the post as this signed-in account rather than the current one. */
-  accountDid?: string
+  accountDid?: DidString
   linkDisabled?: boolean
 }) {
   const t = useTheme()

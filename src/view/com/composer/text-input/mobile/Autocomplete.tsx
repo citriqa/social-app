@@ -1,5 +1,6 @@
 import {View} from 'react-native'
 import Animated, {FadeInDown, FadeOut} from 'react-native-reanimated'
+import {type DidString} from '@atproto/syntax'
 import {Trans} from '@lingui/react/macro'
 
 import {PressableScale} from '#/lib/custom-animations/PressableScale'
@@ -17,7 +18,7 @@ export function Autocomplete({
   prefix,
   onSelect,
 }: {
-  accountDid: string | undefined
+  accountDid: DidString | undefined
   prefix: string
   onSelect: (item: string) => void
 }) {

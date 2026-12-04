@@ -44,7 +44,7 @@ import {scheduleOnUI} from 'react-native-worklets'
 import * as FileSystem from 'expo-file-system'
 import {type ImagePickerAsset} from 'expo-image-picker'
 import {type Client, type UriString} from '@atproto/lex'
-import {AtUri, type AtUriString} from '@atproto/syntax'
+import {AtUri, type AtUriString, type DidString} from '@atproto/syntax'
 import {BottomSheetPortalProvider} from '@bsky.app/bottom-sheet'
 import {type RichText} from '@bsky/sdk/richtext'
 import {plural} from '@lingui/core/macro'
@@ -286,7 +286,7 @@ export const ComposePost = (props: ComposePostProps) => {
     <moderationOptsOverrideContext.Provider
       value={
         postingAccount.did !== currentAccount?.did
-          ? {opts: postingModerationOpts}
+          ? postingModerationOpts
           : undefined
       }>
       <ComposePostInner {...props} postingAccount={postingAccount} />
@@ -404,7 +404,9 @@ const ComposePostInner = ({
       initQuoteUri: initQuote?.uri ?? initQuoteUri,
       initText,
       initMention,
-      initInteractionSettings: preferences?.postInteractionSettings,
+      initInteractionSettings: preferences
+        ? {status: 'ready', value: preferences.postInteractionSettings}
+        : {status: 'loading'},
     },
     createComposerState,
   )
@@ -489,7 +491,7 @@ const ComposePostInner = ({
    * posting account is locked while a video is attached.
    */
   const resolveVideoUploadTarget = useNonReactiveCallback(
-    async (postId: string, signal: AbortSignal, accountDid: string) => {
+    async (postId: string, signal: AbortSignal, accountDid: DidString) => {
       try {
         return await postingAccount.getClients(accountDid)
       } catch (e) {
@@ -522,14 +524,19 @@ const ComposePostInner = ({
    * account's defaults: here as soon as those are known, and again at publish
    * time (see `withPostingDefaults`) in case they were not yet.
    */
+  // The value, not the `Loadable` wrapper, which is rebuilt every render.
+  const loadedPostingInteractionSettings =
+    postingInteractionSettings.status === 'ready'
+      ? postingInteractionSettings.value
+      : undefined
   useEffect(() => {
-    if (postingInteractionSettings) {
+    if (loadedPostingInteractionSettings) {
       composerDispatch({
         type: 'apply_default_interaction_settings',
-        settings: postingInteractionSettings,
+        settings: loadedPostingInteractionSettings,
       })
     }
-  }, [postingInteractionSettings, composerDispatch])
+  }, [loadedPostingInteractionSettings, composerDispatch])
 
   /**
    * The thread with the posting account's default reply and quote settings,
@@ -741,7 +748,7 @@ const ComposePostInner = ({
       postId: string,
       videoInfo: RestoredVideo,
       /** The account whose draft the video belongs to. */
-      accountDid: string,
+      accountDid: DidString,
     ) => {
       try {
         logger.debug('restoring video from draft', {
@@ -1917,7 +1924,7 @@ let ComposerPost = memo(function ComposerPost({
   onError: (error: string) => void
   onPublish: (richtext: RichText) => void
   /** The account the post will be published as. */
-  postingDid: string | undefined
+  postingDid: DidString | undefined
   /** Opens the posting account picker; unset when there is no other account. */
   onPressAvatar?: () => void
 }) {
@@ -2267,7 +2274,7 @@ function ComposerEmbeds({
   isActivePost,
 }: {
   /** The account the post will be published as, whose view is previewed. */
-  accountDid: string | undefined
+  accountDid: DidString | undefined
   embed: EmbedDraft
   dispatch: (action: PostAction) => void
   clearVideo: () => void
@@ -2389,7 +2396,7 @@ function ComposerPills({
   dispatch,
   bottomBarAnimatedStyle,
 }: {
-  postingDid: string | undefined
+  postingDid: DidString | undefined
   isReply: boolean
   thread: ThreadDraft
   post: PostDraft

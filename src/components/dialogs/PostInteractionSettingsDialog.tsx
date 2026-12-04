@@ -1,6 +1,6 @@
 import {useCallback, useMemo, useState} from 'react'
 import {LayoutAnimation, Text as NestedText, View} from 'react-native'
-import {AtUri} from '@atproto/syntax'
+import {AtUri, type DidString} from '@atproto/syntax'
 import {msg} from '@lingui/core/macro'
 import {useLingui} from '@lingui/react'
 import {Plural, Trans} from '@lingui/react/macro'
@@ -69,7 +69,7 @@ export type PostInteractionSettingsFormProps = {
   replySettingsDisabled?: boolean
 
   /** The account the post belongs to, whose lists are offered. */
-  accountDid?: string
+  accountDid?: DidString
 }
 
 /**

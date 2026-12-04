@@ -24,7 +24,7 @@ function createState() {
     initMention: undefined,
     initImageUris: undefined,
     initQuoteUri: undefined,
-    initInteractionSettings: undefined,
+    initInteractionSettings: {status: 'loading'},
   })
 }
 
@@ -71,7 +71,7 @@ describe('createComposerState', () => {
       initMention: undefined,
       initImageUris: undefined,
       initQuoteUri: quoteUri,
-      initInteractionSettings: undefined,
+      initInteractionSettings: {status: 'loading'},
     })
 
     expect(state.thread.posts[0].embed.quote).toEqual({
@@ -86,7 +86,7 @@ describe('createComposerState', () => {
       initMention: undefined,
       initImageUris: undefined,
       initQuoteUri: quoteUri,
-      initInteractionSettings: undefined,
+      initInteractionSettings: {status: 'loading'},
     })
 
     expect(state.thread.posts[0].embed.quote?.uri).toBe(
@@ -179,7 +179,7 @@ describe('default interaction settings', () => {
     })
     state = composerReducer(state, {
       type: 'clear',
-      initInteractionSettings: undefined,
+      initInteractionSettings: {status: 'loading'},
     })
 
     state = composerReducer(state, {

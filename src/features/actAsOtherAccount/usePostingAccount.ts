@@ -1,4 +1,5 @@
 import {useState} from 'react'
+import {type DidString} from '@atproto/syntax'
 import {useQueryClient} from '@tanstack/react-query'
 
 import {accountNeedsEmailVerification} from '#/lib/email-verification'
@@ -24,7 +25,7 @@ export function usePostingAccount() {
   const {currentAccount} = useSession()
   const otherAccounts = useOtherSignedInAccounts()
   const getAccountClients = useGetAccountClients()
-  const [selectedDid, setSelectedDid] = useState<string>()
+  const [selectedDid, setSelectedDid] = useState<DidString>()
   const checkEmailConfirmed = useCheckEmailConfirmed()
   const queryClient = useQueryClient()
   const appviewClient = useAppviewClient()
@@ -35,7 +36,7 @@ export function usePostingAccount() {
    * instead of posting as the wrong account.
    */
   const did = selectedDid ?? currentAccount?.did
-  const findAccount = (accountDid: string | undefined) =>
+  const findAccount = (accountDid: DidString | undefined) =>
     accountDid === currentAccount?.did
       ? currentAccount
       : otherAccounts.find(a => a.did === accountDid)
@@ -96,7 +97,7 @@ export function usePostingAccount() {
      * posting account; pass a DID when the target must not depend on a
      * selection that may not have rendered yet.
      */
-    async getClients(accountDid: string | undefined = did) {
+    async getClients(accountDid: DidString | undefined = did) {
       const account = findAccount(accountDid)
       if (!accountDid || !account) {
         throw new SecondaryAccountSignedOutError(accountDid ?? 'unknown')

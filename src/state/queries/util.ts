@@ -1,5 +1,5 @@
 import {useEffect, useRef} from 'react'
-import {type AtUri} from '@atproto/syntax'
+import {type AtUri, type DidString} from '@atproto/syntax'
 import {
   type InfiniteData,
   type QueryClient,
@@ -163,6 +163,25 @@ export function createQueryKey<T extends Record<string, unknown>>(
   } = {},
 ): StructuredQueryKey<T> {
   return [root, args, options] as const
+}
+
+/**
+ * Whose view a cached result is: an account, a logged-out reader, or `'any'`
+ * for results that are the same for every reader.
+ */
+export type QueryViewer = DidString | 'logged-out' | 'any'
+
+/**
+ * {@link createQueryKey} for results that depend on who reads them, such as
+ * viewer state, blocks or moderation. The viewer is required so that results
+ * read as one account can never be served to another.
+ */
+export function createViewerQueryKey<T extends Record<string, unknown>>(
+  root: string,
+  args: T & {viewer: QueryViewer},
+  options: {persistedVersion?: number} = {},
+): StructuredQueryKey<T & {viewer: QueryViewer}> {
+  return createQueryKey(root, args, options)
 }
 
 export function isQueryPersisted(

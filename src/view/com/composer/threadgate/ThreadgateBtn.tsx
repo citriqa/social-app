@@ -1,7 +1,7 @@
-import {useEffect, useMemo, useState} from 'react'
+import {useEffect, useState} from 'react'
 import {Keyboard, type StyleProp, type ViewStyle} from 'react-native'
 import {type AnimatedStyle} from 'react-native-reanimated'
-import {type AtUriString, toDatetimeString} from '@atproto/syntax'
+import {type DidString} from '@atproto/syntax'
 import {Trans, useLingui} from '@lingui/react/macro'
 import deepEqual from 'fast-deep-equal'
 
@@ -11,11 +11,9 @@ import {
   usePostInteractionSettingsMutation,
   usePostInteractionSettingsQuery,
 } from '#/state/queries/post-interaction-settings'
-import {createPostgateRecord} from '#/state/queries/postgate/util'
 import {
   type ThreadgateAllowUISetting,
   threadgateAllowUISettingToAllowRecordValue,
-  threadgateRecordToAllowUISetting,
 } from '#/state/queries/threadgate'
 import {Button, ButtonIcon, ButtonText} from '#/components/Button'
 import * as Dialog from '#/components/Dialog'
@@ -28,6 +26,7 @@ import {useAnalytics} from '#/analytics'
 import {IS_NATIVE} from '#/env'
 import {type app} from '#/lexicons'
 import {useThreadgateNudged} from '#/storage/hooks/threadgate-nudged'
+import {createInteractionGates} from '../state/composer'
 
 export function ThreadgateBtn({
   accountDid,
@@ -37,7 +36,7 @@ export function ThreadgateBtn({
   onChangeThreadgateAllowUISettings,
 }: {
   /** The account the post will be published as. */
-  accountDid: string | undefined
+  accountDid: DidString | undefined
 
   postgate: app.bsky.feed.postgate.Main
   onChangePostgate: (v: app.bsky.feed.postgate.Main) => void
@@ -90,32 +89,21 @@ export function ThreadgateBtn({
     control.open()
   }
 
-  const prefThreadgateAllowUISettings = threadgateRecordToAllowUISetting({
-    $type: 'app.bsky.feed.threadgate',
-    post: '' as AtUriString,
-    createdAt: toDatetimeString(new Date()),
-    allow: postInteractionSettings?.threadgateAllowRules,
-  })
-  const prefPostgate = createPostgateRecord({
-    post: '',
-    embeddingRules: postInteractionSettings?.postgateEmbeddingRules || [],
-  })
-
-  const isDirty = useMemo(() => {
-    const everybody = [{type: 'everybody'}]
-    return (
+  const defaultGates =
+    postInteractionSettings.status === 'ready'
+      ? createInteractionGates(postInteractionSettings.value)
+      : undefined
+  /*
+   * Whether the settings differ from the account's defaults, and so could be
+   * saved as new ones. Unknown, and not offered, until the defaults load.
+   */
+  const isDirty =
+    !!defaultGates &&
+    (!deepEqual(threadgateAllowUISettings, defaultGates.threadgate) ||
       !deepEqual(
-        threadgateAllowUISettings,
-        prefThreadgateAllowUISettings ?? everybody,
-      ) ||
-      !deepEqual(postgate.embeddingRules, prefPostgate?.embeddingRules ?? [])
-    )
-  }, [
-    prefThreadgateAllowUISettings,
-    prefPostgate,
-    threadgateAllowUISettings,
-    postgate,
-  ])
+        postgate.embeddingRules ?? [],
+        defaultGates.postgate.embeddingRules ?? [],
+      ))
 
   const {mutate: persistChanges, isPending: isSaving} =
     usePostInteractionSettingsMutation({

@@ -1,6 +1,7 @@
 import {useMemo} from 'react'
 import {type StyleProp, View, type ViewStyle} from 'react-native'
 import {type UriString} from '@atproto/lex'
+import {type DidString} from '@atproto/syntax'
 
 import {cleanError} from '#/lib/strings/errors'
 import {
@@ -90,7 +91,7 @@ export const ExternalEmbedLink = ({
   onRemove,
 }: {
   /** The account whose view of the link to show. */
-  accountDid: string | undefined
+  accountDid: DidString | undefined
   uri: UriString
   hasQuote: boolean
   onRemove: () => void

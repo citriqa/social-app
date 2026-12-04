@@ -1,6 +1,8 @@
+import {type DidString} from '@atproto/syntax'
 import {setPostInteractionSettings} from '@bsky/sdk'
 import {useMutation, useQueryClient} from '@tanstack/react-query'
 
+import {type Loadable, loadableFromQuery} from '#/lib/loadable'
 import {
   accountPreferencesQueryOptions,
   createAccountPreferencesQueryKey,
@@ -20,17 +22,20 @@ import {type app} from '#/lexicons'
 export function usePostInteractionSettingsQuery({
   did,
 }: {
-  did: string | undefined
-}): app.bsky.actor.defs.PostInteractionSettingsPref | undefined {
+  did: DidString | undefined
+}): Loadable<app.bsky.actor.defs.PostInteractionSettingsPref> {
   const {currentAccount} = useSession()
   const isCurrentAccount = did === currentAccount?.did
-  const {data: currentPreferences} = usePreferencesQuery()
-  const {data: otherPreferences} = useAccountPreferencesQuery({
+  const currentQuery = usePreferencesQuery()
+  const otherQuery = useAccountPreferencesQuery({
     did: isCurrentAccount ? undefined : did,
   })
-  return isCurrentAccount
-    ? currentPreferences?.postInteractionSettings
-    : otherPreferences?.postInteractionSettings
+  const preferences = isCurrentAccount
+    ? loadableFromQuery(currentQuery)
+    : loadableFromQuery(otherQuery)
+  return preferences.status === 'ready'
+    ? {status: 'ready', value: preferences.value.postInteractionSettings}
+    : preferences
 }
 
 /**
@@ -42,7 +47,9 @@ export function useFetchPostInteractionSettings() {
   const {currentAccount} = useSession()
   const getAccountClients = useGetAccountClients()
   const {data: currentPreferences} = usePreferencesQuery()
-  return async (did: string) => {
+  return async (
+    did: DidString,
+  ): Promise<app.bsky.actor.defs.PostInteractionSettingsPref> => {
     if (did === currentAccount?.did && currentPreferences) {
       return currentPreferences.postInteractionSettings
     }
@@ -60,7 +67,7 @@ export function usePostInteractionSettingsMutation({
   onSettled,
 }: {
   /** Whose defaults to change; the current account when unset. */
-  accountDid?: string
+  accountDid?: DidString
   onError?: (error: Error) => void
   onSettled?: () => void
 } = {}) {

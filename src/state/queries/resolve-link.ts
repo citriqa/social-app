@@ -1,3 +1,4 @@
+import {type DidString} from '@atproto/syntax'
 import {type QueryClient, queryOptions, useQuery} from '@tanstack/react-query'
 
 import {
@@ -8,6 +9,7 @@ import {
   resolvesSameForEveryAccount,
 } from '#/lib/api/resolve'
 import {STALE} from '#/state/queries/index'
+import {createViewerQueryKey, type QueryViewer} from '#/state/queries/util'
 import {
   useAppviewClient,
   useChatClient,
@@ -20,11 +22,11 @@ export const RQKEY_LINK_ROOT = 'resolve-link'
  * Links whose resolution carries the viewer's own state, such as whether they
  * may quote a post, are cached per viewer. Plain web pages are shared.
  */
-export const RQKEY_LINK = (url: string, viewerDid: string | undefined) => [
-  RQKEY_LINK_ROOT,
-  url,
-  resolvesSameForEveryAccount(url) ? null : (viewerDid ?? null),
-]
+export const RQKEY_LINK = (url: string, viewer: QueryViewer) =>
+  createViewerQueryKey(RQKEY_LINK_ROOT, {
+    url,
+    viewer: resolvesSameForEveryAccount(url) ? 'any' : viewer,
+  })
 
 export const RQKEY_GIF_ROOT = 'resolve-gif'
 export const RQKEY_GIF = (url: string) => [RQKEY_GIF_ROOT, url]
@@ -32,7 +34,7 @@ export const RQKEY_GIF = (url: string) => [RQKEY_GIF_ROOT, url]
 export function resolveLinkQueryOptions(clients: LinkResolvers, url: string) {
   return queryOptions({
     staleTime: STALE.HOURS.ONE,
-    queryKey: RQKEY_LINK(url, clients.appviewClient.did),
+    queryKey: RQKEY_LINK(url, clients.appviewClient.did ?? 'logged-out'),
     queryFn: () => resolveLink(clients, url),
   })
 }
@@ -40,7 +42,7 @@ export function resolveLinkQueryOptions(clients: LinkResolvers, url: string) {
 /** Resolves a link as a given signed-in account, through its own session. */
 export function accountResolveLinkQueryOptions(
   getAccountClients: ReturnType<typeof useGetAccountClients>,
-  accountDid: string,
+  accountDid: DidString,
   url: string,
 ) {
   return queryOptions({
@@ -56,7 +58,7 @@ export function useResolveLinkQuery(
     accountDid,
   }: {
     /** Resolve as this signed-in account rather than the current one. */
-    accountDid?: string
+    accountDid?: DidString
   } = {},
 ) {
   const appviewClient = useAppviewClient()
@@ -78,11 +80,11 @@ export function fetchResolveLinkQuery(
 export function precacheResolveLinkQuery(
   queryClient: QueryClient,
   url: string,
-  /** The account whose view of the link `resolvedLink` is. */
-  viewerDid: string | undefined,
+  /** Whose view of the link `resolvedLink` is. */
+  viewer: QueryViewer,
   resolvedLink: ResolvedLink,
 ) {
-  queryClient.setQueryData(RQKEY_LINK(url, viewerDid), resolvedLink)
+  queryClient.setQueryData(RQKEY_LINK(url, viewer), resolvedLink)
 }
 
 /*
