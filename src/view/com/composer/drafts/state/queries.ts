@@ -1,4 +1,4 @@
-import {lexEquals, lexToJson} from '@atproto/lex'
+import {type Client, lexEquals, lexToJson} from '@atproto/lex'
 import {
   useInfiniteQuery,
   useMutation,
@@ -8,7 +8,7 @@ import {
 import {until} from '#/lib/async/until'
 import {isNetworkError} from '#/lib/strings/errors'
 import {matchXrpcError} from '#/lib/xrpc-error'
-import {useAppviewClient, useChatClient} from '#/state/session'
+import {useAppviewClient, useGetAccountClients} from '#/state/session'
 import {type ComposerState} from '#/view/com/composer/state/composer'
 import {useAnalytics} from '#/analytics'
 import {getDeviceId} from '#/analytics/identifiers'
@@ -124,29 +124,38 @@ export async function loadDraftMedia(
  * This ensures we don't lose data if the network request fails.
  */
 export function useSaveDraftMutation() {
-  const client = useAppviewClient()
-  const chatClient = useChatClient()
+  const getAccountClients = useGetAccountClients()
   const queryClient = useQueryClient()
 
   return useMutation({
     mutationFn: async ({
       composerState,
-      existingDraftId,
+      accountDid,
     }: {
       composerState: ComposerState
-      existingDraftId?: string
+      /**
+       * The account the post will be published as. Its drafts hold the saved
+       * draft, moving it there if it was loaded from another account's.
+       */
+      accountDid: string
     }): Promise<{
       draftId: string
+      accountDid: string
       draft: app.bsky.draft.defs.Draft
       localRefPaths: Map<string, string>
       originalLocalRefs: Set<string> | undefined
+      client: Client
     }> => {
+      const {appviewClient: client, chatClient} =
+        await getAccountClients(accountDid)
       // Convert composer state to server draft format
       const {draft: apiDraft, localRefPaths} = await composerStateToDraft(
         {appviewClient: client, chatClient},
         composerState,
       )
       const draft = apiDraft
+      const {draftId: existingDraftId, draftAccountDid: existingAccountDid} =
+        composerState
 
       logger.debug('saving draft', {
         existingDraftId,
@@ -156,7 +165,7 @@ export function useSaveDraftMutation() {
 
       // 1. NETWORK FIRST - Update/create server draft
       let draftId: string
-      if (existingDraftId) {
+      if (existingDraftId && existingAccountDid === accountDid) {
         // Update existing draft
         logger.debug('updating existing draft on server', {
           draftId: existingDraftId,
@@ -174,17 +183,33 @@ export function useSaveDraftMutation() {
         const data = await client.call(app.bsky.draft.createDraft, {draft})
         draftId = data.id
         logger.debug('created new draft', {draftId})
+
+        if (existingDraftId && existingAccountDid) {
+          await removeMovedDraft(
+            getAccountClients,
+            existingAccountDid,
+            existingDraftId,
+          )
+        }
       }
 
       // Return data needed for onSuccess
       return {
         draftId,
+        accountDid,
         draft,
         localRefPaths,
         originalLocalRefs: composerState.originalLocalRefs,
+        client,
       }
     },
-    onSuccess: async ({draftId, draft, localRefPaths, originalLocalRefs}) => {
+    onSuccess: async ({
+      draftId,
+      draft,
+      localRefPaths,
+      originalLocalRefs,
+      client,
+    }) => {
       // 2. LOCAL STORAGE ONLY AFTER NETWORK SUCCEEDS
       logger.debug('network save succeeded, processing local storage', {
         draftId,
@@ -305,17 +330,21 @@ export function useDeleteDraftMutation() {
  * Takes draftId and originalLocalRefs from composer state.
  */
 export function useCleanupPublishedDraftMutation() {
-  const client = useAppviewClient()
+  const getAccountClients = useGetAccountClients()
   const queryClient = useQueryClient()
 
   return useMutation({
     mutationFn: async ({
       draftId,
+      accountDid,
       originalLocalRefs,
     }: {
       draftId: string
+      /** The account whose drafts hold the draft. */
+      accountDid: string
       originalLocalRefs: Set<string>
     }) => {
+      const {appviewClient: client} = await getAccountClients(accountDid)
       logger.debug('cleaning up published draft', {
         draftId,
         mediaFileCount: originalLocalRefs.size,
@@ -344,4 +373,24 @@ export function useCleanupPublishedDraftMutation() {
       })
     },
   })
+}
+
+/**
+ * Delete a draft from the account it was moved away from. The draft is already
+ * saved under its new account, so a failure here leaves a stale copy rather
+ * than losing anything, and is not worth failing the save over.
+ */
+async function removeMovedDraft(
+  getAccountClients: ReturnType<typeof useGetAccountClients>,
+  accountDid: string,
+  draftId: string,
+) {
+  try {
+    const {appviewClient} = await getAccountClients(accountDid)
+    await appviewClient.call(app.bsky.draft.deleteDraft, {id: draftId})
+  } catch (e) {
+    logger.warn('Could not remove a moved draft from its previous account', {
+      safeMessage: e instanceof Error ? e.message : String(e),
+    })
+  }
 }

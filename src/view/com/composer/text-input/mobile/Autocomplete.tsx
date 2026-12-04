@@ -13,9 +13,11 @@ import {Text} from '#/components/Typography'
 import {type app} from '#/lexicons'
 
 export function Autocomplete({
+  accountDid,
   prefix,
   onSelect,
 }: {
+  accountDid: string | undefined
   prefix: string
   onSelect: (item: string) => void
 }) {
@@ -25,6 +27,8 @@ export function Autocomplete({
   const {data: suggestions, isFetching} = useActorAutocompleteQuery(
     prefix,
     true,
+    undefined,
+    {accountDid},
   )
 
   if (!isActive) return null

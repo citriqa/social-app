@@ -218,7 +218,7 @@ export const DebugModScreen = ({}: NativeStackScreenProps<
   return (
     <Layout.Screen>
       <PagerHeaderProvider headerHeight={0} scrollY={sv}>
-        <moderationOptsOverrideContext.Provider value={modOpts}>
+        <moderationOptsOverrideContext.Provider value={{opts: modOpts}}>
           <ScrollView>
             <CenteredView style={[t.atoms.bg, a.px_lg, a.py_lg]}>
               <H1 style={[a.text_5xl, a.font_semi_bold, a.pb_lg]}>

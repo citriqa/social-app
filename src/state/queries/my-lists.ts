@@ -1,29 +1,50 @@
+import {type AtIdentifierString} from '@atproto/syntax'
 import {type QueryClient, useQuery} from '@tanstack/react-query'
 
 import {accumulate} from '#/lib/async/accumulate'
 import {STALE} from '#/state/queries'
-import {useAppviewClient, useSession} from '#/state/session'
+import {
+  useAppviewClient,
+  useGetAccountClients,
+  useSession,
+} from '#/state/session'
 import {app} from '#/lexicons'
 
 export type MyListsFilter =
   'all' | 'curate' | 'mod' | 'all-including-subscribed'
 
 const RQKEY_ROOT = 'my-lists'
-export const RQKEY = (filter: MyListsFilter) => [RQKEY_ROOT, filter]
+export const RQKEY = (filter: MyListsFilter, accountDid?: string) =>
+  accountDid ? [RQKEY_ROOT, filter, accountDid] : [RQKEY_ROOT, filter]
 
-export function useMyListsQuery(filter: MyListsFilter) {
+export function useMyListsQuery(
+  filter: MyListsFilter,
+  {
+    accountDid,
+  }: {
+    /** Whose lists to load, when not the current account's. */
+    accountDid?: string
+  } = {},
+) {
   const {currentAccount} = useSession()
-  const client = useAppviewClient()
+  const currentClient = useAppviewClient()
+  const getAccountClients = useGetAccountClients()
+  const otherDid =
+    accountDid && accountDid !== currentAccount?.did ? accountDid : undefined
+  const actor = otherDid ?? currentAccount?.did
   return useQuery<app.bsky.graph.defs.ListView[]>({
     staleTime: STALE.MINUTES.ONE,
-    queryKey: RQKEY(filter),
+    queryKey: RQKEY(filter, otherDid),
     async queryFn() {
+      const client = otherDid
+        ? (await getAccountClients(otherDid)).appviewClient
+        : currentClient
       let lists: app.bsky.graph.defs.ListView[] = []
       const promises = [
         accumulate(cursor =>
           client
             .call(app.bsky.graph.getLists, {
-              actor: currentAccount!.did,
+              actor: actor as AtIdentifierString,
               cursor,
               limit: 50,
             })
@@ -83,7 +104,7 @@ export function useMyListsQuery(filter: MyListsFilter) {
       }
       return lists
     },
-    enabled: !!currentAccount,
+    enabled: !!actor,
   })
 }
 

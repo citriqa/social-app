@@ -5,7 +5,11 @@ import {keepPreviousData, useQuery, useQueryClient} from '@tanstack/react-query'
 import {isJustAMute, moduiContainsHideableOffense} from '#/lib/moderation'
 import {logger} from '#/logger'
 import {STALE} from '#/state/queries'
-import {useAppviewClient} from '#/state/session'
+import {
+  useAppviewClient,
+  useGetAccountClients,
+  useSession,
+} from '#/state/session'
 import {app} from '#/lexicons'
 import {useModerationOpts} from '../preferences/moderation-opts'
 import {DEFAULT_LOGGED_OUT_PREFERENCES} from './preferences'
@@ -16,15 +20,48 @@ const DEFAULT_MOD_OPTS = {
 }
 
 const RQKEY_ROOT = 'actor-autocomplete'
-export const RQKEY = (prefix: string) => [RQKEY_ROOT, prefix]
+/*
+ * Results carry the viewer's relationship to each account, so another signed-in
+ * account's searches are cached separately.
+ */
+export const RQKEY = (prefix: string, accountDid?: string) =>
+  accountDid ? [RQKEY_ROOT, prefix, accountDid] : [RQKEY_ROOT, prefix]
+
+/**
+ * Searches as the given account when it is not the current one. Moderation
+ * comes from `useModerationOpts`, which the composer overrides with the
+ * posting account's settings.
+ */
+function useSearchActorsTypeahead(accountDid: string | undefined) {
+  const {currentAccount} = useSession()
+  const currentClient = useAppviewClient()
+  const getAccountClients = useGetAccountClients()
+  const otherDid =
+    accountDid && accountDid !== currentAccount?.did ? accountDid : undefined
+  return {
+    otherDid,
+    search: async (q: string, limit: number) => {
+      const client = otherDid
+        ? (await getAccountClients(otherDid)).appviewClient
+        : currentClient
+      return client.call(app.bsky.actor.searchActorsTypeahead, {q, limit})
+    },
+  }
+}
 
 export function useActorAutocompleteQuery(
   prefix: string,
   maintainData?: boolean,
   limit?: number,
+  {
+    accountDid,
+  }: {
+    /** Search as this signed-in account rather than the current one. */
+    accountDid?: string
+  } = {},
 ) {
   const moderationOpts = useModerationOpts()
-  const client = useAppviewClient()
+  const {otherDid, search} = useSearchActorsTypeahead(accountDid)
 
   prefix = prefix.toLowerCase().trim()
   if (prefix.endsWith('.')) {
@@ -34,14 +71,9 @@ export function useActorAutocompleteQuery(
 
   return useQuery<app.bsky.actor.defs.ProfileViewBasic[]>({
     staleTime: STALE.MINUTES.ONE,
-    queryKey: RQKEY(prefix || ''),
+    queryKey: RQKEY(prefix || '', otherDid),
     async queryFn() {
-      const data = prefix
-        ? await client.call(app.bsky.actor.searchActorsTypeahead, {
-            q: prefix,
-            limit: limit || 8,
-          })
-        : undefined
+      const data = prefix ? await search(prefix, limit || 8) : undefined
       return data?.actors || []
     },
     select: useCallback(
@@ -59,10 +91,15 @@ export function useActorAutocompleteQuery(
 }
 
 export type ActorAutocompleteFn = ReturnType<typeof useActorAutocompleteFn>
-export function useActorAutocompleteFn() {
+export function useActorAutocompleteFn({
+  accountDid,
+}: {
+  /** Search as this signed-in account rather than the current one. */
+  accountDid?: string
+} = {}) {
   const queryClient = useQueryClient()
   const moderationOpts = useModerationOpts()
-  const client = useAppviewClient()
+  const {otherDid, search} = useSearchActorsTypeahead(accountDid)
 
   return useCallback(
     async ({query: rawQuery, limit = 8}: {query: string; limit?: number}) => {
@@ -72,12 +109,8 @@ export function useActorAutocompleteFn() {
         try {
           res = await queryClient.fetchQuery({
             staleTime: STALE.MINUTES.ONE,
-            queryKey: RQKEY(query || ''),
-            queryFn: () =>
-              client.call(app.bsky.actor.searchActorsTypeahead, {
-                q: query,
-                limit,
-              }),
+            queryKey: RQKEY(query || '', otherDid),
+            queryFn: () => search(query, limit),
           })
         } catch (e) {
           logger.error('useActorSearch: searchActorsTypeahead failed', {
@@ -92,7 +125,7 @@ export function useActorAutocompleteFn() {
         moderationOpts: moderationOpts || DEFAULT_MOD_OPTS,
       })
     },
-    [queryClient, moderationOpts, client],
+    [queryClient, moderationOpts, otherDid, search],
   )
 }
 

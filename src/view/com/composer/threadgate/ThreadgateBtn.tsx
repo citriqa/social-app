@@ -7,9 +7,11 @@ import deepEqual from 'fast-deep-equal'
 
 import {isNetworkError} from '#/lib/strings/errors'
 import {logger} from '#/logger'
-import {usePostInteractionSettingsMutation} from '#/state/queries/post-interaction-settings'
+import {
+  usePostInteractionSettingsMutation,
+  usePostInteractionSettingsQuery,
+} from '#/state/queries/post-interaction-settings'
 import {createPostgateRecord} from '#/state/queries/postgate/util'
-import {usePreferencesQuery} from '#/state/queries/preferences'
 import {
   type ThreadgateAllowUISetting,
   threadgateAllowUISettingToAllowRecordValue,
@@ -28,11 +30,15 @@ import {type app} from '#/lexicons'
 import {useThreadgateNudged} from '#/storage/hooks/threadgate-nudged'
 
 export function ThreadgateBtn({
+  accountDid,
   postgate,
   onChangePostgate,
   threadgateAllowUISettings,
   onChangeThreadgateAllowUISettings,
 }: {
+  /** The account the post will be published as. */
+  accountDid: string | undefined
+
   postgate: app.bsky.feed.postgate.Main
   onChangePostgate: (v: app.bsky.feed.postgate.Main) => void
 
@@ -64,7 +70,9 @@ export function ThreadgateBtn({
     setShowTooltip(false)
   }
 
-  const {data: preferences} = usePreferencesQuery()
+  const postInteractionSettings = usePostInteractionSettingsQuery({
+    did: accountDid,
+  })
   const [persist, setPersist] = useState(false)
 
   const onPress = () => {
@@ -86,12 +94,11 @@ export function ThreadgateBtn({
     $type: 'app.bsky.feed.threadgate',
     post: '' as AtUriString,
     createdAt: toDatetimeString(new Date()),
-    allow: preferences?.postInteractionSettings.threadgateAllowRules,
+    allow: postInteractionSettings?.threadgateAllowRules,
   })
   const prefPostgate = createPostgateRecord({
     post: '',
-    embeddingRules:
-      preferences?.postInteractionSettings?.postgateEmbeddingRules || [],
+    embeddingRules: postInteractionSettings?.postgateEmbeddingRules || [],
   })
 
   const isDirty = useMemo(() => {
@@ -112,6 +119,7 @@ export function ThreadgateBtn({
 
   const {mutate: persistChanges, isPending: isSaving} =
     usePostInteractionSettingsMutation({
+      accountDid,
       onError: err => {
         if (!isNetworkError(err)) {
           logger.error('Failed to persist threadgate settings', {
@@ -185,6 +193,7 @@ export function ThreadgateBtn({
         isDirty={isDirty}
         persist={persist}
         onChangePersist={setPersist}
+        accountDid={accountDid}
       />
     </>
   )

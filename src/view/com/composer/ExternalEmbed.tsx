@@ -84,10 +84,13 @@ export const ExternalEmbedGif = ({
 }
 
 export const ExternalEmbedLink = ({
+  accountDid,
   uri,
   hasQuote,
   onRemove,
 }: {
+  /** The account whose view of the link to show. */
+  accountDid: string | undefined
   uri: UriString
   hasQuote: boolean
   onRemove: () => void
@@ -97,7 +100,7 @@ export const ExternalEmbedLink = ({
   const atmosphereEnabled = ax.features.enabled(
     ax.features.PostAtmosphereEmbedEnable,
   )
-  const {data, error} = useResolveLinkQuery(uri)
+  const {data, error} = useResolveLinkQuery(uri, {accountDid})
   const linkComponent = useMemo(() => {
     if (data) {
       if (data.type === 'external') {

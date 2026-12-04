@@ -1,3 +1,6 @@
+import {createPostgateRecord} from '#/state/queries/postgate/util'
+import {threadgateRecordToAllowUISetting} from '#/state/queries/threadgate'
+import {type app} from '#/lexicons'
 import {composerReducer, createComposerState} from './composer'
 
 jest.mock('#/state/gallery', () => ({
@@ -89,5 +92,101 @@ describe('createComposerState', () => {
     expect(state.thread.posts[0].embed.quote?.uri).toBe(
       'https://bsky.app/profile/did:plc:alice/post/3kquote',
     )
+  })
+})
+
+describe('default interaction settings', () => {
+  const followersOnly = {
+    threadgateAllowRules: [{$type: 'app.bsky.feed.threadgate#followerRule'}],
+    postgateEmbeddingRules: [],
+  } as unknown as app.bsky.actor.defs.PostInteractionSettingsPref
+  const nobody = {
+    threadgateAllowRules: [],
+    postgateEmbeddingRules: [{$type: 'app.bsky.feed.postgate#disableRule'}],
+  } as unknown as app.bsky.actor.defs.PostInteractionSettingsPref
+
+  beforeEach(() => {
+    // Echo the inputs so the tests can tell which account's defaults applied.
+    jest
+      .mocked(createPostgateRecord)
+      .mockImplementation(({embeddingRules}) => ({embeddingRules}) as never)
+    jest
+      .mocked(threadgateRecordToAllowUISetting)
+      .mockImplementation(record => (record?.allow ?? []) as never)
+  })
+
+  it('follow the posting account until settings are chosen', () => {
+    let state = createState()
+
+    state = composerReducer(state, {
+      type: 'apply_default_interaction_settings',
+      settings: followersOnly,
+    })
+    expect(state.thread.threadgate).toEqual(followersOnly.threadgateAllowRules)
+
+    state = composerReducer(state, {
+      type: 'apply_default_interaction_settings',
+      settings: nobody,
+    })
+    expect(state.thread.threadgate).toEqual([])
+    expect(state.thread.postgate.embeddingRules).toEqual(
+      nobody.postgateEmbeddingRules,
+    )
+    expect(state.isDirty).toBe(false)
+  })
+
+  it('never replace settings the user chose', () => {
+    let state = createState()
+    state = composerReducer(state, {
+      type: 'update_threadgate',
+      threadgate: [{type: 'mention'}],
+    })
+
+    state = composerReducer(state, {
+      type: 'apply_default_interaction_settings',
+      settings: followersOnly,
+    })
+
+    expect(state.thread.threadgate).toEqual([{type: 'mention'}])
+  })
+
+  it('never replace the settings of a restored draft', () => {
+    let state = composerReducer(createState(), {
+      type: 'restore_from_draft',
+      draftId: 'draft',
+      draftAccountDid: 'did:plc:alice',
+      posts: createState().thread.posts,
+      threadgateAllow: [{$type: 'app.bsky.feed.threadgate#mentionRule'}],
+      postgateEmbeddingRules: [],
+      loadedMedia: new Map(),
+      originalLocalRefs: new Set(),
+    })
+
+    state = composerReducer(state, {
+      type: 'apply_default_interaction_settings',
+      settings: followersOnly,
+    })
+
+    expect(state.thread.threadgate).toEqual([
+      {$type: 'app.bsky.feed.threadgate#mentionRule'},
+    ])
+  })
+
+  it('follow the defaults again after the composer is cleared', () => {
+    let state = composerReducer(createState(), {
+      type: 'update_threadgate',
+      threadgate: [{type: 'mention'}],
+    })
+    state = composerReducer(state, {
+      type: 'clear',
+      initInteractionSettings: undefined,
+    })
+
+    state = composerReducer(state, {
+      type: 'apply_default_interaction_settings',
+      settings: followersOnly,
+    })
+
+    expect(state.thread.threadgate).toEqual(followersOnly.threadgateAllowRules)
   })
 })

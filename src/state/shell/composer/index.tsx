@@ -19,6 +19,7 @@ import {
   RQKEY_GIF_ROOT,
   RQKEY_LINK_ROOT,
 } from '#/state/queries/resolve-link'
+import {useSession} from '#/state/session'
 import * as Toast from '#/components/Toast'
 import {IS_NATIVE} from '#/env'
 import {type app} from '#/lexicons'
@@ -95,6 +96,7 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
   const {_} = useLingui()
   const [state, setState] = useState<StateContext>()
   const queryClient = useQueryClient()
+  const {currentAccount} = useSession()
   const pendingPurgeRef = useRef<number | undefined>(undefined)
 
   function cancelPendingPurge() {
@@ -117,7 +119,7 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
       const path = postUriToRelativePath(opts.quote.uri)
       if (path) {
         const appUrl = toBskyAppUrl(path)
-        precacheResolveLinkQuery(queryClient, appUrl, {
+        precacheResolveLinkQuery(queryClient, appUrl, currentAccount?.did, {
           type: 'record',
           kind: 'post',
           record: {

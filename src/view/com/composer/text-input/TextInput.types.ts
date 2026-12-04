@@ -20,6 +20,8 @@ export type TextInputRef = {
 
 export type TextInputProps = {
   ref: React.Ref<TextInputRef>
+  /** The account the post will be published as, whose search mentions use. */
+  accountDid: string | undefined
   richtext: RichText
   webForceMinHeight: boolean
   hasRightPadding: boolean

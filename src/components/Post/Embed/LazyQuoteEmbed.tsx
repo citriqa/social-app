@@ -8,13 +8,16 @@ import {QuoteEmbed} from '#/components/Post/Embed'
 
 export function LazyQuoteEmbed({
   uri,
+  accountDid,
   linkDisabled,
 }: {
   uri: string
+  /** Resolve the post as this signed-in account rather than the current one. */
+  accountDid?: string
   linkDisabled?: boolean
 }) {
   const t = useTheme()
-  const {data} = useResolveLinkQuery(uri)
+  const {data} = useResolveLinkQuery(uri, {accountDid})
 
   const view = useMemo(() => {
     if (!data || data.type !== 'record' || data.kind !== 'post') return

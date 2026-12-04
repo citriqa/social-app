@@ -226,6 +226,13 @@ export class ReplyDeletedError extends Error {
   }
 }
 
+/** The thread's reply settings don't allow the posting account to reply. */
+export class ReplyNotAllowedError extends Error {
+  constructor() {
+    super('Replies to this post are restricted')
+  }
+}
+
 async function resolveReply(appviewClient: Client, replyTo: string) {
   const data = await appviewClient.call(app.bsky.feed.getPosts, {
     uris: [replyTo as AtUriString],
@@ -233,6 +240,14 @@ async function resolveReply(appviewClient: Client, replyTo: string) {
   const parentPost = data.posts[0]
   if (!parentPost) {
     throw new ReplyDeletedError()
+  }
+  /*
+   * The composer checks reply permission before it opens, but only for the
+   * current account. The appview hides replies the thread's rules don't
+   * allow, so publishing one anyway would write a post nobody sees.
+   */
+  if (parentPost.viewer?.replyDisabled) {
+    throw new ReplyNotAllowedError()
   }
 
   const parentRef = {

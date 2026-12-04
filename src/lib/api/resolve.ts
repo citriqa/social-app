@@ -106,6 +106,24 @@ export type LinkResolvers = {
   chatClient: Client
 }
 
+/**
+ * Whether a link resolves to the same result for every account. Only plain web
+ * pages do: Bluesky records and chat invites come back with the viewer's own
+ * state, and a short link may expand to either. Keep in step with the
+ * branches of {@link resolveLink}.
+ */
+export function resolvesSameForEveryAccount(uri: string): boolean {
+  return !(
+    isShortLink(uri) ||
+    isBskyPostUrl(uri) ||
+    isBskyCustomFeedUrl(uri) ||
+    isBskyListUrl(uri) ||
+    getChatInviteCodeFromUrl(uri) ||
+    isBskyStartUrl(uri) ||
+    isBskyStarterPackUrl(uri)
+  )
+}
+
 export async function resolveLink(
   {appviewClient, chatClient}: LinkResolvers,
   uri: string,

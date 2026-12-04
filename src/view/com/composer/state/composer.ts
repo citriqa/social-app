@@ -115,8 +115,16 @@ export type ComposerState = {
   mutableNeedsFocusActive: boolean
   /** ID of the draft being edited, if any. Used to update existing draft on save. */
   draftId?: string
+  /** The account whose drafts hold {@link draftId}. */
+  draftAccountDid?: string
   /** Whether the composer has been modified since loading a draft. */
   isDirty: boolean
+  /**
+   * Whether the reply and quote settings were chosen explicitly, by the user
+   * or by a restored draft. Until then they follow the posting account's
+   * defaults.
+   */
+  hasChosenInteractionSettings: boolean
   /** Map of localId -> loaded media path/URL for the current draft. Used for re-saving without re-copying media. */
   loadedMediaMap?: Map<string, string>
   /** Set of original localRef paths from the draft being edited. Used to identify orphaned media on save. */
@@ -145,6 +153,7 @@ export type ComposerAction =
   | {
       type: 'restore_from_draft'
       draftId: string
+      draftAccountDid: string
       posts: PostDraft[]
       threadgateAllow: app.bsky.draft.defs.Draft['threadgateAllow']
       postgateEmbeddingRules: app.bsky.draft.defs.Draft['postgateEmbeddingRules']
@@ -160,8 +169,14 @@ export type ComposerAction =
         app.bsky.actor.defs.PostInteractionSettingsPref | undefined
     }
   | {
+      /** Applies an account's defaults unless settings were chosen. */
+      type: 'apply_default_interaction_settings'
+      settings: app.bsky.actor.defs.PostInteractionSettingsPref | undefined
+    }
+  | {
       type: 'mark_saved'
       draftId: string
+      draftAccountDid: string
     }
 
 /**
@@ -199,6 +214,7 @@ export function composerReducer(
       return {
         ...state,
         isDirty: true,
+        hasChosenInteractionSettings: true,
         thread: {
           ...state.thread,
           postgate: action.postgate,
@@ -209,6 +225,7 @@ export function composerReducer(
       return {
         ...state,
         isDirty: true,
+        hasChosenInteractionSettings: true,
         thread: {
           ...state.thread,
           threadgate: action.threadgate,
@@ -304,6 +321,7 @@ export function composerReducer(
     case 'restore_from_draft': {
       const {
         draftId,
+        draftAccountDid,
         posts,
         threadgateAllow,
         postgateEmbeddingRules,
@@ -315,7 +333,9 @@ export function composerReducer(
         activePostIndex: 0,
         mutableNeedsFocusActive: true,
         draftId,
+        draftAccountDid,
         isDirty: false,
+        hasChosenInteractionSettings: true,
         loadedMediaMap: loadedMedia,
         originalLocalRefs,
         thread: {
@@ -342,11 +362,24 @@ export function composerReducer(
         initInteractionSettings: action.initInteractionSettings,
       })
     }
+    case 'apply_default_interaction_settings': {
+      if (state.hasChosenInteractionSettings) {
+        return state
+      }
+      return {
+        ...state,
+        thread: {
+          ...state.thread,
+          ...createInteractionGates(action.settings),
+        },
+      }
+    }
     case 'mark_saved': {
       return {
         ...state,
         isDirty: false,
         draftId: action.draftId,
+        draftAccountDid: action.draftAccountDid,
       }
     }
   }
@@ -730,6 +763,7 @@ export function createComposerState({
     activePostIndex: 0,
     mutableNeedsFocusActive: false,
     isDirty: false,
+    hasChosenInteractionSettings: false,
     thread: {
       posts: [
         {
@@ -744,17 +778,26 @@ export function createComposerState({
           },
         },
       ],
-      postgate: createPostgateRecord({
-        post: '',
-        embeddingRules: initInteractionSettings?.postgateEmbeddingRules || [],
-      }),
-      threadgate: threadgateRecordToAllowUISetting({
-        $type: 'app.bsky.feed.threadgate',
-        post: '' as AtUriString,
-        createdAt: toDatetimeString(new Date()),
-        allow: initInteractionSettings?.threadgateAllowRules,
-      }),
+      ...createInteractionGates(initInteractionSettings),
     },
+  }
+}
+
+/** The thread's reply and quote gates for an account's default settings. */
+export function createInteractionGates(
+  settings: app.bsky.actor.defs.PostInteractionSettingsPref | undefined,
+): Pick<ThreadDraft, 'postgate' | 'threadgate'> {
+  return {
+    postgate: createPostgateRecord({
+      post: '',
+      embeddingRules: settings?.postgateEmbeddingRules || [],
+    }),
+    threadgate: threadgateRecordToAllowUISetting({
+      $type: 'app.bsky.feed.threadgate',
+      post: '' as AtUriString,
+      createdAt: toDatetimeString(new Date()),
+      allow: settings?.threadgateAllowRules,
+    }),
   }
 }
 

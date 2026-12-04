@@ -67,6 +67,9 @@ export type PostInteractionSettingsFormProps = {
   onChangeThreadgateAllowUISettings: (v: ThreadgateAllowUISetting[]) => void
 
   replySettingsDisabled?: boolean
+
+  /** The account the post belongs to, whose lists are offered. */
+  accountDid?: string
 }
 
 /**
@@ -337,6 +340,7 @@ export function PostInteractionSettingsForm({
   isDirty,
   persist,
   onChangePersist,
+  accountDid,
 }: PostInteractionSettingsFormProps) {
   const t = useTheme()
   const {_} = useLingui()
@@ -346,7 +350,7 @@ export function PostInteractionSettingsForm({
     data: lists,
     isPending: isListsPending,
     isError: isListsError,
-  } = useMyListsQuery('curate')
+  } = useMyListsQuery('curate', {accountDid})
   const [quotesEnabled, setQuotesEnabled] = useState(
     !(
       postgate.embeddingRules &&

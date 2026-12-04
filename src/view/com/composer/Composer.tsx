@@ -70,6 +70,7 @@ import {mimeToExt} from '#/lib/media/video/util'
 import {useCallOnce} from '#/lib/once'
 import {type NavigationProp} from '#/lib/routes/types'
 import {cleanError} from '#/lib/strings/errors'
+import {sanitizeHandle} from '#/lib/strings/handles'
 import {colors} from '#/lib/styles'
 import {matchXrpcError} from '#/lib/xrpc-error'
 import {logger} from '#/logger'
@@ -87,13 +88,23 @@ import {
   useLanguagePrefs,
   useLanguagePrefsApi,
 } from '#/state/preferences/languages'
+import {
+  moderationOptsOverrideContext,
+  useModerationOptsForAccount,
+} from '#/state/preferences/moderation-opts'
+import {
+  useFetchPostInteractionSettings,
+  usePostInteractionSettingsQuery,
+} from '#/state/queries/post-interaction-settings'
 import {usePreferencesQuery} from '#/state/queries/preferences'
 import {useProfileQuery} from '#/state/queries/profile'
-import {resolveLinkQueryOptions} from '#/state/queries/resolve-link'
+import {accountResolveLinkQueryOptions} from '#/state/queries/resolve-link'
 import {
+  SecondaryAccountSignedOutError,
+  type SessionAccount,
   useAppviewClient,
   useChatClient,
-  usePdsClient,
+  useGetAccountClients,
   useSession,
 } from '#/state/session'
 import {useComposerControls} from '#/state/shell/composer'
@@ -123,6 +134,7 @@ import {UserAvatar} from '#/view/com/util/UserAvatar'
 import {atoms as a, native, useBreakpoints, useTheme, web} from '#/alf'
 import {Admonition} from '#/components/Admonition'
 import {Button, ButtonIcon, ButtonText} from '#/components/Button'
+import * as Dialog from '#/components/Dialog'
 import * as EmojiPicker from '#/components/EmojiPicker'
 import {CircleCheck_Stroke2_Corner0_Rounded as CircleCheckIcon} from '#/components/icons/CircleCheck'
 import {CircleInfo_Stroke2_Corner0_Rounded as CircleInfoIcon} from '#/components/icons/CircleInfo'
@@ -143,6 +155,11 @@ import {
   IS_WEB,
   IS_WEB_SAFARI,
 } from '#/env'
+import {
+  AccountPickerDialog,
+  type PostingAccount,
+  usePostingAccount,
+} from '#/features/actAsOtherAccount'
 import {type Gif} from '#/features/gifPicker/types'
 import {app, chat} from '#/lexicons'
 import * as bsky from '#/types/bsky'
@@ -167,7 +184,9 @@ import {
 import {
   type ComposerAction,
   composerReducer,
+  type ComposerState,
   createComposerState,
+  createInteractionGates,
   type EmbedDraft,
   MAX_GALLERY_IMAGES,
   type PostAction,
@@ -251,7 +270,32 @@ function useAddImagesWithCap(
 }
 
 type Props = ComposerOpts
-export const ComposePost = ({
+type ComposePostProps = Props & {
+  cancelRef?: React.RefObject<CancelRef | null>
+}
+
+export const ComposePost = (props: ComposePostProps) => {
+  const {currentAccount} = useSession()
+  const postingAccount = usePostingAccount()
+  const postingModerationOpts = useModerationOptsForAccount(postingAccount.did)
+  /*
+   * Everything rendered in the composer is moderated as the posting account
+   * would see it: mention suggestions, the quoted post, the post replied to.
+   */
+  return (
+    <moderationOptsOverrideContext.Provider
+      value={
+        postingAccount.did !== currentAccount?.did
+          ? {opts: postingModerationOpts}
+          : undefined
+      }>
+      <ComposePostInner {...props} postingAccount={postingAccount} />
+    </moderationOptsOverrideContext.Provider>
+  )
+}
+
+const ComposePostInner = ({
+  postingAccount,
   replyTo,
   onPost,
   onPostSuccess,
@@ -264,22 +308,17 @@ export const ComposePost = ({
   openGallery,
   logContext,
   cancelRef,
-}: Props & {
-  cancelRef?: React.RefObject<CancelRef | null>
+}: ComposePostProps & {
+  postingAccount: PostingAccount
 }) => {
   const {currentAccount} = useSession()
   const t = useTheme()
   const ax = useAnalytics()
   const client = useAppviewClient()
   const chatClient = useChatClient()
-  const pdsClient = usePdsClient()
   const queryClient = useQueryClient()
-  /*
-   * The host the video service-auth token is minted for. This is the same value
-   * that seeds the session's PDS routing, so the audience always matches the host
-   * the upload actually reaches; a mismatch would 401 the upload.
-   */
-  const currentDispatchUrl = currentAccount!.pdsUrl ?? currentAccount!.service
+  const getAccountClients = useGetAccountClients()
+  const postingAccountControl = Dialog.useDialogControl()
   const {closeComposer} = useComposerControls()
   const {t: l, i18n} = useLingui()
   const requireAltTextEnabled = useRequireAltTextEnabled()
@@ -381,8 +420,9 @@ export const ComposePost = ({
     initQuoteUri && !initQuote ? thread.posts[0].embed.quote?.uri : undefined,
   )
   const {data: uncheckedQuote, error: uncheckedQuoteError} = useQuery({
-    ...resolveLinkQueryOptions(
-      {appviewClient: client, chatClient},
+    ...accountResolveLinkQueryOptions(
+      getAccountClients,
+      postingAccount.did!,
       uncheckedQuoteUri ?? '',
     ),
     enabled: !!uncheckedQuoteUri,
@@ -441,6 +481,123 @@ export const ComposePost = ({
       })
     },
     [activePost.id],
+  )
+
+  /*
+   * Video blobs are uploaded as soon as they are picked, so they have to go to
+   * the repo of the account that will publish the post. That is also why the
+   * posting account is locked while a video is attached.
+   */
+  const resolveVideoUploadTarget = useNonReactiveCallback(
+    async (postId: string, signal: AbortSignal, accountDid: string) => {
+      try {
+        return await postingAccount.getClients(accountDid)
+      } catch (e) {
+        logger.warn('composer: could not resolve the posting account', {
+          safeMessage: e,
+        })
+        composerDispatch({
+          type: 'update_post',
+          postId,
+          postAction: {
+            type: 'embed_update_video',
+            videoAction: {
+              type: 'to_error',
+              error: l`Couldn’t upload the video as the selected account. Try choosing the account again.`,
+              signal,
+            },
+          },
+        })
+        return undefined
+      }
+    },
+  )
+
+  const postingInteractionSettings = usePostInteractionSettingsQuery({
+    did: postingAccount.did,
+  })
+  const fetchPostInteractionSettings = useFetchPostInteractionSettings()
+  /*
+   * Until the user chooses reply and quote settings, they follow the posting
+   * account's defaults: here as soon as those are known, and again at publish
+   * time (see `withPostingDefaults`) in case they were not yet.
+   */
+  useEffect(() => {
+    if (postingInteractionSettings) {
+      composerDispatch({
+        type: 'apply_default_interaction_settings',
+        settings: postingInteractionSettings,
+      })
+    }
+  }, [postingInteractionSettings, composerDispatch])
+
+  /**
+   * The thread with the posting account's default reply and quote settings,
+   * unless settings were chosen. Waits for the defaults if they are still
+   * loading, so nothing is published or saved with another account's.
+   */
+  const withPostingDefaults = useNonReactiveCallback(
+    async (state: ComposerState, threadToSend: ThreadDraft) => {
+      if (state.hasChosenInteractionSettings) {
+        return threadToSend
+      }
+      let settings
+      try {
+        settings = await fetchPostInteractionSettings(postingAccount.did!)
+      } catch (e) {
+        throw new PostingDefaultsUnavailableError({cause: e})
+      }
+      return {...threadToSend, ...createInteractionGates(settings)}
+    },
+  )
+
+  const onSelectPostingAccount = async (account: SessionAccount) => {
+    const handle = sanitizeHandle(account.handle, '@')
+    try {
+      const result = await postingAccount.select(account)
+      if (result === 'needs-email-verification') {
+        Toast.show(
+          l`${handle} needs to verify its email before it can post. Switch to ${handle} to verify it.`,
+          {type: 'warning'},
+        )
+      }
+    } catch (e) {
+      logger.warn('composer: could not check the posting account', {
+        safeMessage: e,
+      })
+      Toast.show(l`Couldn’t check whether ${handle} can post. Try again.`, {
+        type: 'error',
+      })
+    }
+  }
+
+  const onPressPostingAvatar = useNonReactiveCallback(() => {
+    if (thread.posts.some(post => post.embed.media?.type === 'video')) {
+      Toast.show(l`Remove the video to post as a different account.`, {
+        type: 'info',
+      })
+      return
+    }
+    postingAccountControl.open()
+  })
+
+  /*
+   * A draft saved for another account lives in that account's drafts, so it
+   * won't appear in the drafts list here; say where it went.
+   */
+  const showDraftSavedElsewhereToast = useNonReactiveCallback(
+    (accountDid: string) => {
+      if (accountDid === currentAccount?.did) {
+        return
+      }
+      const account = postingAccount.selectableAccounts.find(
+        a => a.did === accountDid,
+      )
+      if (account) {
+        const handle = sanitizeHandle(account.handle, '@')
+        Toast.show(l`Draft saved to ${handle}’s drafts`, {type: 'success'})
+      }
+    },
   )
 
   const selectVideo = useCallback(
@@ -509,6 +666,14 @@ export const ComposePost = ({
         return
       }
 
+      const uploadTarget = await resolveVideoUploadTarget(
+        postId,
+        abortController.signal,
+        postingAccount.did!,
+      )
+      if (!uploadTarget) {
+        return
+      }
       void processVideo(
         asset,
         videoAction => {
@@ -521,14 +686,21 @@ export const ComposePost = ({
             },
           })
         },
-        pdsClient,
-        currentDispatchUrl,
+        uploadTarget.pdsClient,
+        uploadTarget.dispatchUrl,
         abortController.signal,
         i18n,
         telemetry,
       )
     },
-    [l, i18n, pdsClient, currentDispatchUrl, composerDispatch, ax.metric],
+    [
+      l,
+      i18n,
+      resolveVideoUploadTarget,
+      postingAccount.did,
+      composerDispatch,
+      ax.metric,
+    ],
   )
 
   const onInitVideo = useNonReactiveCallback(() => {
@@ -565,7 +737,12 @@ export const ComposePost = ({
   )
 
   const restoreVideo = useCallback(
-    async (postId: string, videoInfo: RestoredVideo) => {
+    async (
+      postId: string,
+      videoInfo: RestoredVideo,
+      /** The account whose draft the video belongs to. */
+      accountDid: string,
+    ) => {
       try {
         logger.debug('restoring video from draft', {
           postId,
@@ -680,6 +857,14 @@ export const ComposePost = ({
         }
 
         // Start video compression and upload
+        const uploadTarget = await resolveVideoUploadTarget(
+          postId,
+          abortController.signal,
+          accountDid,
+        )
+        if (!uploadTarget) {
+          return
+        }
         void processVideo(
           asset,
           videoAction => {
@@ -692,8 +877,8 @@ export const ComposePost = ({
               },
             })
           },
-          pdsClient,
-          currentDispatchUrl,
+          uploadTarget.pdsClient,
+          uploadTarget.dispatchUrl,
           abortController.signal,
           i18n,
           telemetry,
@@ -705,7 +890,7 @@ export const ComposePost = ({
         })
       }
     },
-    [l, i18n, pdsClient, currentDispatchUrl, composerDispatch, ax.metric],
+    [l, i18n, resolveVideoUploadTarget, composerDispatch, ax.metric],
   )
 
   const handleSelectDraft = useCallback(
@@ -732,10 +917,13 @@ export const ComposePost = ({
         loadedMedia,
       )
 
+      // The drafts list holds the current account's drafts.
+      postingAccount.reset()
       // Dispatch restore action (this also sets draftId in state)
       composerDispatch({
         type: 'restore_from_draft',
         draftId: draftSummary.id,
+        draftAccountDid: currentAccount!.did,
         posts,
         threadgateAllow: draftSummary.draft.threadgateAllow,
         postgateEmbeddingRules: draftSummary.draft.postgateEmbeddingRules,
@@ -762,7 +950,7 @@ export const ComposePost = ({
       // This is async but we don't await - videos process in the background
       for (const [postIndex, videoInfo] of restoredVideos) {
         const postId = posts[postIndex].id
-        void restoreVideo(postId, videoInfo)
+        void restoreVideo(postId, videoInfo, currentAccount!.did)
       }
     },
     [composerDispatch, restoreVideo, ax],
@@ -814,10 +1002,21 @@ export const ComposePost = ({
     const isNewDraft = !composerState.draftId
     try {
       const result = await saveDraft({
-        composerState,
-        existingDraftId: composerState.draftId,
+        composerState: {
+          ...composerState,
+          thread: await withPostingDefaults(
+            composerState,
+            composerState.thread,
+          ),
+        },
+        accountDid: postingAccount.did!,
       })
-      composerDispatch({type: 'mark_saved', draftId: result.draftId})
+      composerDispatch({
+        type: 'mark_saved',
+        draftId: result.draftId,
+        draftAccountDid: result.accountDid,
+      })
+      showDraftSavedElsewhereToast(result.accountDid)
 
       // Fire draft:save metric
       const posts = composerState.thread.posts
@@ -846,6 +1045,8 @@ export const ComposePost = ({
     saveDraft,
     composerState,
     composerDispatch,
+    postingAccount.did,
+    showDraftSavedElsewhereToast,
     onClose,
     ax,
     validateDraftTextOrError,
@@ -862,10 +1063,21 @@ export const ComposePost = ({
     }
     try {
       const result = await saveDraft({
-        composerState,
-        existingDraftId: composerState.draftId,
+        composerState: {
+          ...composerState,
+          thread: await withPostingDefaults(
+            composerState,
+            composerState.thread,
+          ),
+        },
+        accountDid: postingAccount.did!,
       })
-      composerDispatch({type: 'mark_saved', draftId: result.draftId})
+      composerDispatch({
+        type: 'mark_saved',
+        draftId: result.draftId,
+        draftAccountDid: result.accountDid,
+      })
+      showDraftSavedElsewhereToast(result.accountDid)
       return {success: true}
     } catch (e) {
       setError(getDraftSaveError(e))
@@ -875,6 +1087,8 @@ export const ComposePost = ({
     saveDraft,
     composerState,
     composerDispatch,
+    postingAccount.did,
+    showDraftSavedElsewhereToast,
     validateDraftTextOrError,
     getDraftSaveError,
   ])
@@ -918,9 +1132,9 @@ export const ComposePost = ({
   const handleClearComposer = useCallback(() => {
     composerDispatch({
       type: 'clear',
-      initInteractionSettings: preferences?.postInteractionSettings,
+      initInteractionSettings: postingInteractionSettings,
     })
-  }, [composerDispatch, preferences?.postInteractionSettings])
+  }, [composerDispatch, postingInteractionSettings])
 
   const insets = useSafeAreaInsets()
   const viewStyles = useMemo(
@@ -1021,7 +1235,11 @@ export const ComposePost = ({
     .map(post => post.embed.link!.uri)
   const linkQueries = useQueries({
     queries: linkUris.map(uri => ({
-      ...resolveLinkQueryOptions({appviewClient: client, chatClient}, uri),
+      ...accountResolveLinkQueryOptions(
+        getAccountClients,
+        postingAccount.did!,
+        uri,
+      ),
       enabled: false,
     })),
   })
@@ -1111,15 +1329,20 @@ export const ComposePost = ({
     let postSuccessData: OnPostSuccessData
     try {
       logger.info(`composer: posting...`)
+      const postingClients = await postingAccount.getClients()
+      const threadToPost = await withPostingDefaults(
+        composerState,
+        filteredThread,
+      )
       postUri = (
         await apilib.post(queryClient, {
-          thread: filteredThread,
+          thread: threadToPost,
           replyTo: replyTo?.uri,
           onStateChange: setPublishingStage,
           langs: currentLanguages,
-          appviewClient: client,
-          chatClient,
-          pdsClient,
+          appviewClient: postingClients.appviewClient,
+          chatClient: postingClients.chatClient,
+          pdsClient: postingClients.pdsClient,
         })
       ).uris[0]
 
@@ -1193,8 +1416,14 @@ export const ComposePost = ({
         err.includes('not locate record')
       ) {
         err = l`We're sorry! The post you are replying to has been deleted.`
+      } else if (e instanceof apilib.ReplyNotAllowedError) {
+        err = l`The account you’re posting as can’t reply to this post.`
       } else if (e instanceof EmbeddingDisabledError) {
         err = l`This post's author has disabled quote posts.`
+      } else if (e instanceof SecondaryAccountSignedOutError) {
+        err = l`The account you chose to post as is no longer signed in.`
+      } else if (e instanceof PostingDefaultsUnavailableError) {
+        err = l`Couldn’t load the posting account’s default reply settings. Try again, or choose who can reply yourself.`
       }
       setError(err)
       setIsPublishing(false)
@@ -1244,7 +1473,11 @@ export const ComposePost = ({
       emitPostCreated()
     }
     // Clean up draft and its media after successful publish
-    if (composerState.draftId && composerState.originalLocalRefs) {
+    if (
+      composerState.draftId &&
+      composerState.draftAccountDid &&
+      composerState.originalLocalRefs
+    ) {
       // Fire draft:post metric
       if (loadedDraftCreatedAt) {
         const draftAgeMs = Date.now() - new Date(loadedDraftCreatedAt).getTime()
@@ -1260,6 +1493,7 @@ export const ComposePost = ({
       })
       cleanupPublishedDraft({
         draftId: composerState.draftId,
+        accountDid: composerState.draftAccountDid,
         originalLocalRefs: composerState.originalLocalRefs,
       })
     }
@@ -1315,7 +1549,7 @@ export const ComposePost = ({
     ax,
     client,
     chatClient,
-    pdsClient,
+    postingAccount,
     canPost,
     isPublishing,
     isSavingDraft,
@@ -1443,6 +1677,7 @@ export const ComposePost = ({
         onNudge={onLanguageNudge}
       />
       <ComposerPills
+        postingDid={postingAccount.did}
         isReply={!!replyTo}
         post={activePost}
         thread={composerState.thread}
@@ -1553,6 +1788,10 @@ export const ComposePost = ({
                   onClearVideo={clearVideo}
                   onPublish={onComposerPostPublish}
                   onError={setError}
+                  postingDid={postingAccount.did}
+                  onPressAvatar={
+                    postingAccount.canChoose ? onPressPostingAvatar : undefined
+                  }
                 />
                 {IS_WEBFooterSticky && post.id === activePost.id && (
                   <View style={styles.stickyFooterWeb}>{footer}</View>
@@ -1562,6 +1801,14 @@ export const ComposePost = ({
           </Animated.ScrollView>
           {!IS_WEBFooterSticky && footer}
         </View>
+
+        <AccountPickerDialog
+          control={postingAccountControl}
+          title={l`Post as…`}
+          accounts={postingAccount.selectableAccounts}
+          selectedDid={postingAccount.did}
+          onSelectAccount={account => void onSelectPostingAccount(account)}
+        />
 
         {replyTo ? (
           <Prompt.Basic
@@ -1649,6 +1896,8 @@ let ComposerPost = memo(function ComposerPost({
   onSelectVideo,
   onError,
   onPublish,
+  postingDid,
+  onPressAvatar,
 }: {
   post: PostDraft
   dispatch: (action: ComposerAction) => void
@@ -1667,11 +1916,13 @@ let ComposerPost = memo(function ComposerPost({
   ) => void | Promise<void>
   onError: (error: string) => void
   onPublish: (richtext: RichText) => void
+  /** The account the post will be published as. */
+  postingDid: string | undefined
+  /** Opens the posting account picker; unset when there is no other account. */
+  onPressAvatar?: () => void
 }) {
-  const {currentAccount} = useSession()
-  const currentDid = currentAccount!.did
   const {t: l} = useLingui()
-  const {data: currentProfile} = useProfileQuery({did: currentDid})
+  const {data: postingProfile} = useProfileQuery({did: postingDid})
   const richtext = post.richtext
   const isTextOnly = !post.embed.link && !post.embed.quote && !post.embed.media
   const forceMinHeight = IS_WEB && isTextOnly && isActive
@@ -1747,14 +1998,30 @@ let ComposerPost = memo(function ComposerPost({
         isTextOnly && isLastPost && IS_NATIVE && a.flex_grow,
       ]}>
       <View style={[a.flex_row, IS_NATIVE && a.flex_1]}>
-        <UserAvatar
-          avatar={currentProfile?.avatar}
-          size={42}
-          type={currentProfile?.associated?.labeler ? 'labeler' : 'user'}
-          style={[a.mt_xs]}
-        />
+        {onPressAvatar ? (
+          <Button
+            testID="composerPostingAccountBtn"
+            label={l`Choose which account to post as`}
+            onPress={onPressAvatar}
+            shape="round"
+            style={[a.mt_xs, a.self_start]}>
+            <UserAvatar
+              avatar={postingProfile?.avatar}
+              size={42}
+              type={postingProfile?.associated?.labeler ? 'labeler' : 'user'}
+            />
+          </Button>
+        ) : (
+          <UserAvatar
+            avatar={postingProfile?.avatar}
+            size={42}
+            type={postingProfile?.associated?.labeler ? 'labeler' : 'user'}
+            style={[a.mt_xs]}
+          />
+        )}
         <TextInput
           ref={textInputRef}
+          accountDid={postingDid}
           style={[a.pt_xs]}
           richtext={richtext}
           placeholder={selectTextInputPlaceholder}
@@ -1830,6 +2097,7 @@ let ComposerPost = memo(function ComposerPost({
       )}
 
       <ComposerEmbeds
+        accountDid={postingDid}
         canRemoveQuote={canRemoveQuote}
         embed={post.embed}
         dispatch={dispatchPost}
@@ -1991,12 +2259,15 @@ function AltTextReminder({error}: {error: string}) {
 }
 
 function ComposerEmbeds({
+  accountDid,
   embed,
   dispatch,
   clearVideo,
   canRemoveQuote,
   isActivePost,
 }: {
+  /** The account the post will be published as, whose view is previewed. */
+  accountDid: string | undefined
   embed: EmbedDraft
   dispatch: (action: PostAction) => void
   clearVideo: () => void
@@ -2029,6 +2300,7 @@ function ComposerEmbeds({
       {!embed.media && embed.link && (
         <View style={[a.relative, a.mt_lg]} key={embed.link.uri}>
           <ExternalEmbedLink
+            accountDid={accountDid}
             uri={embed.link.uri}
             hasQuote={!!embed.quote}
             onRemove={() => dispatch({type: 'embed_remove_link'})}
@@ -2091,7 +2363,11 @@ function ComposerEmbeds({
         <View
           style={[a.pb_sm, video ? [a.pt_md] : [a.pt_xl], IS_WEB && [a.pb_md]]}>
           <View style={[a.relative]}>
-            <LazyQuoteEmbed uri={embed.quote.uri} linkDisabled />
+            <LazyQuoteEmbed
+              uri={embed.quote.uri}
+              accountDid={accountDid}
+              linkDisabled
+            />
             {canRemoveQuote && (
               <ExternalEmbedRemoveBtn
                 onRemove={() => dispatch({type: 'embed_remove_quote'})}
@@ -2106,12 +2382,14 @@ function ComposerEmbeds({
 }
 
 function ComposerPills({
+  postingDid,
   isReply,
   thread,
   post,
   dispatch,
   bottomBarAnimatedStyle,
 }: {
+  postingDid: string | undefined
   isReply: boolean
   thread: ThreadDraft
   post: PostDraft
@@ -2143,6 +2421,7 @@ function ComposerPills({
         showsHorizontalScrollIndicator={false}>
         {isReply ? null : (
           <ThreadgateBtn
+            accountDid={postingDid}
             postgate={thread.postgate}
             onChangePostgate={nextPostgate => {
               dispatch({type: 'update_postgate', postgate: nextPostgate})
@@ -2796,4 +3075,12 @@ function VideoUploadToolbar({state}: {state: VideoState}) {
       <Text style={[a.font_semi_bold, a.ml_sm]}>{text}</Text>
     </ToolbarWrapper>
   )
+}
+
+/** The posting account's default reply settings could not be loaded. */
+class PostingDefaultsUnavailableError extends Error {
+  constructor(options?: ErrorOptions) {
+    super('Could not load the posting account defaults', options)
+    this.name = 'PostingDefaultsUnavailableError'
+  }
 }

@@ -1,7 +1,7 @@
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query'
 import {act, renderHook, waitFor} from '@testing-library/react-native'
 
-import {useAppviewClient, useChatClient} from '#/state/session'
+import {useGetAccountClients} from '#/state/session'
 import {type ComposerState} from '#/view/com/composer/state/composer'
 import {app} from '#/lexicons'
 import {composerStateToDraft} from './api'
@@ -14,7 +14,7 @@ jest.mock('#/lib/async/timeout', () => ({
 }))
 jest.mock('#/state/session', () => ({
   useAppviewClient: jest.fn(),
-  useChatClient: jest.fn(),
+  useGetAccountClients: jest.fn(),
 }))
 jest.mock('#/analytics', () => ({useAnalytics: jest.fn()}))
 jest.mock('#/analytics/identifiers', () => ({getDeviceId: () => 'device'}))
@@ -36,6 +36,8 @@ const savedView = {
   draft: JSON.parse(JSON.stringify(draft)),
 }
 const composerState = {} as ComposerState
+const CURRENT_DID = 'did:plc:current'
+const OTHER_DID = 'did:plc:other'
 
 function setup() {
   const queryClient = new QueryClient({
@@ -49,8 +51,16 @@ function setup() {
   const call = jest.fn((method: unknown) =>
     method === app.bsky.draft.getDrafts ? read() : write(),
   )
-  jest.mocked(useAppviewClient).mockReturnValue({call} as never)
-  jest.mocked(useChatClient).mockReturnValue({} as never)
+  const otherCall = jest.fn().mockResolvedValue({id: 'moved-draft'})
+  const getAccountClients = jest.fn((did: string) =>
+    Promise.resolve({
+      did,
+      appviewClient: {call: did === OTHER_DID ? otherCall : call},
+      chatClient: {},
+      pdsClient: {},
+    }),
+  )
+  jest.mocked(useGetAccountClients).mockReturnValue(getAccountClients as never)
   jest.mocked(composerStateToDraft).mockResolvedValue({
     draft,
     localRefPaths: new Map(),
@@ -62,7 +72,7 @@ function setup() {
     )
   }
   const hook = renderHook(() => useSaveDraftMutation(), {wrapper})
-  return {hook, read, write, call, invalidate, queryClient}
+  return {hook, read, write, call, otherCall, invalidate, queryClient}
 }
 
 beforeEach(() => jest.clearAllMocks())
@@ -78,7 +88,10 @@ it('waits for a newly created draft before invalidating the list', async () => {
   )
   let save!: ReturnType<typeof hook.result.current.mutateAsync>
   act(() => {
-    save = hook.result.current.mutateAsync({composerState})
+    save = hook.result.current.mutateAsync({
+      composerState,
+      accountDid: CURRENT_DID,
+    })
   })
   await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
   expect(hook.result.current.isPending).toBe(true)
@@ -99,8 +112,12 @@ it('waits for the updated contents rather than accepting an existing draft ID', 
   })
   await act(() =>
     hook.result.current.mutateAsync({
-      composerState,
-      existingDraftId: savedView.id,
+      composerState: {
+        ...composerState,
+        draftId: savedView.id,
+        draftAccountDid: CURRENT_DID,
+      },
+      accountDid: CURRENT_DID,
     }),
   )
   expect(call).toHaveBeenCalledWith(app.bsky.draft.updateDraft, {
@@ -113,7 +130,9 @@ it('waits for the updated contents rather than accepting an existing draft ID', 
 it('retries a transient read failure without repeating the write', async () => {
   const {hook, read, write} = setup()
   read.mockRejectedValueOnce(new Error('Temporary read failure'))
-  await act(() => hook.result.current.mutateAsync({composerState}))
+  await act(() =>
+    hook.result.current.mutateAsync({composerState, accountDid: CURRENT_DID}),
+  )
   expect(read).toHaveBeenCalledTimes(2)
   expect(write).toHaveBeenCalledTimes(1)
   expect(logger.warn).not.toHaveBeenCalled()
@@ -130,7 +149,10 @@ it.each(['missing', 'error'])(
     }
     await act(async () => {
       await expect(
-        hook.result.current.mutateAsync({composerState}),
+        hook.result.current.mutateAsync({
+          composerState,
+          accountDid: CURRENT_DID,
+        }),
       ).resolves.toMatchObject({draftId: savedView.id})
     })
     expect(read).toHaveBeenCalledTimes(5)
@@ -148,9 +170,38 @@ it('does not poll when the write fails', async () => {
   write.mockRejectedValue(new Error('Save failed'))
   await act(async () => {
     await expect(
-      hook.result.current.mutateAsync({composerState}),
+      hook.result.current.mutateAsync({composerState, accountDid: CURRENT_DID}),
     ).rejects.toThrow('Save failed')
   })
   expect(read).not.toHaveBeenCalled()
   expect(invalidate).not.toHaveBeenCalled()
+})
+
+it('moves a draft saved for a different account than the one holding it', async () => {
+  const {hook, call, otherCall} = setup()
+  otherCall.mockImplementation((method: unknown) =>
+    method === app.bsky.draft.getDrafts
+      ? Promise.resolve({drafts: [{id: 'moved-draft', draft}]})
+      : Promise.resolve({id: 'moved-draft'}),
+  )
+  await act(async () => {
+    await expect(
+      hook.result.current.mutateAsync({
+        composerState: {
+          ...composerState,
+          draftId: savedView.id,
+          draftAccountDid: CURRENT_DID,
+        },
+        accountDid: OTHER_DID,
+      }),
+    ).resolves.toMatchObject({draftId: 'moved-draft', accountDid: OTHER_DID})
+  })
+  expect(otherCall).toHaveBeenCalledWith(app.bsky.draft.createDraft, {draft})
+  expect(call).toHaveBeenCalledWith(app.bsky.draft.deleteDraft, {
+    id: savedView.id,
+  })
+  expect(call).not.toHaveBeenCalledWith(
+    app.bsky.draft.updateDraft,
+    expect.anything(),
+  )
 })
