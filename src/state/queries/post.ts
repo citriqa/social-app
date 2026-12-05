@@ -12,7 +12,13 @@ import {
 import {useToggleMutationQueue} from '#/lib/hooks/useToggleMutationQueue'
 import {updatePostShadow} from '#/state/cache/post-shadow'
 import {type Shadow} from '#/state/cache/types'
-import {useAppviewClient, usePdsClient, useSession} from '#/state/session'
+import {
+  type SessionAccount,
+  useAppviewClient,
+  useGetAccountClients,
+  usePdsClient,
+  useSession,
+} from '#/state/session'
 import * as userActionHistory from '#/state/userActionHistory'
 import {useAnalytics} from '#/analytics'
 import {type Metrics, toClout} from '#/analytics/metrics'
@@ -354,6 +360,170 @@ function usePostUnrepostMutation(
         feedDescriptor,
       })
       return pdsClient.call(deleteRepost, repostUri as AtUriString)
+    },
+  })
+}
+
+/** The interactions that can be toggled as another signed-in account. */
+export type PostInteractionAsAccountKind = 'like' | 'repost' | 'bookmark'
+
+/**
+ * Thrown when the acting account cannot see the post, or a block stands
+ * between it and the author: the appview would ignore the interaction.
+ */
+export class PostNotVisibleToAccountError extends Error {
+  name = 'PostNotVisibleToAccountError'
+}
+
+/** Whether an account has an interaction with a post, and its record. */
+type InteractionState = {active: boolean; record?: AtUriString}
+
+/**
+ * The interaction state this device last wrote for an account and post, kept
+ * until the appview reflects it (or for a minute at most, in case it changed
+ * elsewhere since). The appview indexes writes with a delay, so the account's
+ * view of a post read straight after toggling it misses that write; toggling
+ * again would then like a second time instead of removing the first like.
+ * The current account's interactions solve this with post shadows, which only
+ * describe the current account.
+ */
+const writtenInteractions = new Map<
+  string,
+  {state: InteractionState; writtenAt: number}
+>()
+const WRITTEN_INTERACTION_TTL_MS = 60e3
+/** Toggles of one interaction run one at a time, each seeing the last's write. */
+const interactionQueues = new Map<string, Promise<unknown>>()
+
+function enqueueInteraction<T>(key: string, task: () => Promise<T>) {
+  const previous = interactionQueues.get(key) ?? Promise.resolve()
+  const next = previous.catch(() => {}).then(task)
+  interactionQueues.set(key, next)
+  void next
+    .catch(() => {})
+    .finally(() => {
+      if (interactionQueues.get(key) === next) {
+        interactionQueues.delete(key)
+      }
+    })
+  return next
+}
+
+function readInteraction(
+  viewer: app.bsky.feed.defs.ViewerState,
+  kind: PostInteractionAsAccountKind,
+): InteractionState {
+  switch (kind) {
+    case 'like':
+      return {active: !!viewer.like, record: viewer.like}
+    case 'repost':
+      return {active: !!viewer.repost, record: viewer.repost}
+    case 'bookmark':
+      return {active: !!viewer.bookmarked}
+    default:
+      return kind satisfies never
+  }
+}
+
+/**
+ * Toggle a like, repost or bookmark on a post as another signed-in account,
+ * without switching to it. Mirrors the current account's like, repost and
+ * bookmark mutations, with two differences:
+ *
+ * - The current account's viewer state says nothing about the other
+ *   account's, so that account's own view of the post decides whether this
+ *   adds or removes the interaction. The current account's caches are left
+ *   untouched: its own viewer state does not change, and counts catch up on
+ *   the next fetch.
+ * - No `via` is recorded. It credits the repost the current account saw the
+ *   post through, which the acting account did not.
+ */
+export function usePostInteractionAsAccountMutation() {
+  const getAccountClients = useGetAccountClients()
+  return useMutation<
+    InteractionState,
+    Error,
+    {
+      account: SessionAccount
+      kind: PostInteractionAsAccountKind
+      post: Pick<app.bsky.feed.defs.PostView, 'uri' | 'cid'>
+    }
+  >({
+    mutationFn: ({account, kind, post}) => {
+      const key = `${account.did} ${kind} ${post.uri}`
+      return enqueueInteraction(key, async () => {
+        const {appviewClient, pdsClient} = await getAccountClients(account.did)
+        const {posts} = await appviewClient.call(app.bsky.feed.getPosts, {
+          uris: [post.uri],
+        })
+        const subject = {uri: post.uri, cid: post.cid}
+        const viewer = posts[0]?.viewer
+        const authorViewer = posts[0]?.author.viewer
+        if (
+          !viewer ||
+          authorViewer?.blocking ||
+          authorViewer?.blockedBy ||
+          authorViewer?.blockingByList
+        ) {
+          throw new PostNotVisibleToAccountError()
+        }
+
+        let current = readInteraction(viewer, kind)
+        const written = writtenInteractions.get(key)
+        if (written) {
+          const caughtUp =
+            written.state.active === current.active &&
+            written.state.record === current.record
+          const expired =
+            Date.now() - written.writtenAt > WRITTEN_INTERACTION_TTL_MS
+          if (caughtUp || expired) {
+            writtenInteractions.delete(key)
+          } else {
+            current = written.state
+          }
+        }
+
+        let next: InteractionState
+        switch (kind) {
+          case 'like':
+            if (current.active && current.record) {
+              await pdsClient.call(deleteLike, current.record)
+              next = {active: false}
+            } else {
+              const {uri} = await pdsClient.call(like, subject)
+              next = {active: true, record: uri}
+            }
+            break
+          case 'repost':
+            if (current.active && current.record) {
+              await pdsClient.call(deleteRepost, current.record)
+              next = {active: false}
+            } else {
+              const {uri} = await pdsClient.call(repost, subject)
+              next = {active: true, record: uri}
+            }
+            break
+          case 'bookmark':
+            if (current.active) {
+              await appviewClient.call(app.bsky.bookmark.deleteBookmark, {
+                uri: post.uri,
+              })
+              next = {active: false}
+            } else {
+              await appviewClient.call(
+                app.bsky.bookmark.createBookmark,
+                subject,
+              )
+              next = {active: true}
+            }
+            break
+          default:
+            kind satisfies never
+            throw new Error(`Unknown interaction: ${String(kind)}`)
+        }
+        writtenInteractions.set(key, {state: next, writtenAt: Date.now()})
+        return next
+      })
     },
   })
 }

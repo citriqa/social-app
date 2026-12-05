@@ -111,9 +111,6 @@ jest.mock('@lingui/react', () => ({
 }))
 
 const mockMenuOpen = (Menu as unknown as {__testOpen: jest.Mock}).__testOpen
-const mockUnanchoredOpen = (
-  Menu as unknown as {__testUnanchoredOpen: jest.Mock}
-).__testUnanchoredOpen
 
 afterEach(() => {
   jest.clearAllMocks()
@@ -159,24 +156,8 @@ describe('RepostButtonMenu', () => {
     expect(onQuote).not.toHaveBeenCalled()
   })
 
-  it('opens the menu on long press when quote is disabled', () => {
-    const screen = render(
-      <RepostButtonMenu
-        isReposted={false}
-        onRepost={jest.fn()}
-        onQuote={jest.fn()}
-        embeddingDisabled
-        longPressToQuote
-      />,
-    )
-
-    fireEvent(screen.getByTestId('repostBtn'), 'longPress')
-
-    expect(mockMenuOpen).toHaveBeenCalledTimes(1)
-    expect(mockUnanchoredOpen).not.toHaveBeenCalled()
-  })
-
-  it('keeps long press-to-quote when quote is enabled', () => {
+  it('runs the long-press action instead of opening the menu', () => {
+    const onLongPress = jest.fn()
     const onQuote = jest.fn()
     const screen = render(
       <RepostButtonMenu
@@ -184,13 +165,30 @@ describe('RepostButtonMenu', () => {
         onRepost={jest.fn()}
         onQuote={onQuote}
         embeddingDisabled={false}
-        longPressToQuote
+        onLongPress={onLongPress}
       />,
     )
 
     fireEvent(screen.getByTestId('repostBtn'), 'longPress')
 
-    expect(onQuote).toHaveBeenCalledTimes(1)
+    expect(onLongPress).toHaveBeenCalledTimes(1)
+    expect(onQuote).not.toHaveBeenCalled()
     expect(mockMenuOpen).not.toHaveBeenCalled()
+  })
+
+  it('does not quote on long press', () => {
+    const onQuote = jest.fn()
+    const screen = render(
+      <RepostButtonMenu
+        isReposted={false}
+        onRepost={jest.fn()}
+        onQuote={onQuote}
+        embeddingDisabled={false}
+      />,
+    )
+
+    fireEvent(screen.getByTestId('repostBtn'), 'longPress')
+
+    expect(onQuote).not.toHaveBeenCalled()
   })
 })

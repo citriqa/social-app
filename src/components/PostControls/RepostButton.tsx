@@ -22,11 +22,7 @@ import {
 import {RepostButtonMenu, type RepostButtonProps} from './RepostButtonMenu'
 
 let RepostButton = (props: RepostButtonProps): React.ReactNode =>
-  IS_IPAD ? (
-    <RepostButtonMenu {...props} longPressToQuote />
-  ) : (
-    <RepostButtonDialog {...props} />
-  )
+  IS_IPAD ? <RepostButtonMenu {...props} /> : <RepostButtonDialog {...props} />
 
 RepostButton = memo(RepostButton)
 export {RepostButton}
@@ -38,6 +34,7 @@ function RepostButtonDialog({
   onQuote,
   big,
   embeddingDisabled,
+  onLongPress,
 }: RepostButtonProps): React.ReactNode {
   const t = useTheme()
   const {_} = useLingui()
@@ -47,15 +44,6 @@ function RepostButtonDialog({
 
   const onPress = () => requireAuth(() => dialogControl.open())
 
-  const onLongPress = () =>
-    requireAuth(() => {
-      if (embeddingDisabled) {
-        dialogControl.open()
-      } else {
-        onQuote()
-      }
-    })
-
   return (
     <>
       <PostControlButton
@@ -64,7 +52,7 @@ function RepostButtonDialog({
         activeColor={t.palette.positive_500}
         big={big}
         onPress={onPress}
-        onLongPress={onLongPress}
+        onLongPress={onLongPress ? () => requireAuth(onLongPress) : undefined}
         label={
           isReposted
             ? _(

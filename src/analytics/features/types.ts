@@ -25,6 +25,7 @@ export enum Features {
   PostViewCountsEnable = 'post_view_counts:enable',
   PostImageEnable = 'post_image:enable',
   WebListVirtualizationEnable = 'web_list:virtualization:enable',
+  ActAsOtherAccountEnable = 'act_as_other_account:enable',
 
   // values
   StarterPacksConfig = 'starter_packs:config',

@@ -11,11 +11,7 @@ jest.mock('#/components/PostControls/RepostButtonMenu', () => {
   const {View} = require('react-native')
 
   return {
-    RepostButtonMenu: ({longPressToQuote}: {longPressToQuote?: boolean}) => (
-      <View
-        testID={longPressToQuote ? 'ipad-repost-menu' : 'web-repost-menu'}
-      />
-    ),
+    RepostButtonMenu: () => <View testID="repost-menu" />,
   }
 })
 jest.mock('#/components/Dialog', () => {
@@ -68,7 +64,7 @@ describe('native repost button selection', () => {
 
     const screen = render(<RepostButton {...props} />)
 
-    expect(screen.getByTestId('ipad-repost-menu')).toBeTruthy()
+    expect(screen.getByTestId('repost-menu')).toBeTruthy()
     expect(screen.queryByTestId('phone-repost-dialog')).toBeNull()
   })
 
@@ -78,6 +74,6 @@ describe('native repost button selection', () => {
     const screen = render(<RepostButton {...props} />)
 
     expect(screen.getByTestId('phone-repost-dialog')).toBeTruthy()
-    expect(screen.queryByTestId('ipad-repost-menu')).toBeNull()
+    expect(screen.queryByTestId('repost-menu')).toBeNull()
   })
 })
