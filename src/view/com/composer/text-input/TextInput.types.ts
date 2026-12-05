@@ -1,4 +1,5 @@
 import {type TextInput} from 'react-native'
+import {type DidString} from '@atproto/syntax'
 import {type RichText} from '@bsky/sdk/richtext'
 
 export type TextInputRef = {
@@ -20,6 +21,8 @@ export type TextInputRef = {
 
 export type TextInputProps = {
   ref: React.Ref<TextInputRef>
+  /** The account the post will be published as, whose search mentions use. */
+  accountDid: DidString
   richtext: RichText
   webForceMinHeight: boolean
   hasRightPadding: boolean

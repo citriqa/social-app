@@ -49,6 +49,7 @@ import {TagDecorator} from './web/TagDecorator'
 
 export function TextInput({
   ref,
+  accountDid,
   richtext,
   placeholder,
   webForceMinHeight,
@@ -62,7 +63,7 @@ export function TextInput({
   autoFocus,
 }: TextInputProps) {
   const {theme: t, fonts} = useAlf()
-  const autocomplete = useActorAutocompleteFn()
+  const autocomplete = useActorAutocompleteFn({accountDid})
   const modeClass = useColorSchemeStyle('ProseMirror-light', 'ProseMirror-dark')
 
   const [isDropping, setIsDropping] = useState(false)

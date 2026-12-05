@@ -1,5 +1,6 @@
 import {View} from 'react-native'
 import Animated, {FadeInDown, FadeOut} from 'react-native-reanimated'
+import {type DidString} from '@atproto/syntax'
 import {Trans} from '@lingui/react/macro'
 
 import {PressableScale} from '#/lib/custom-animations/PressableScale'
@@ -13,9 +14,11 @@ import {Text} from '#/components/Typography'
 import {type app} from '#/lexicons'
 
 export function Autocomplete({
+  accountDid,
   prefix,
   onSelect,
 }: {
+  accountDid: DidString
   prefix: string
   onSelect: (item: string) => void
 }) {
@@ -25,6 +28,8 @@ export function Autocomplete({
   const {data: suggestions, isFetching} = useActorAutocompleteQuery(
     prefix,
     true,
+    undefined,
+    {accountDid},
   )
 
   if (!isActive) return null

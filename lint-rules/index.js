@@ -9,6 +9,7 @@ const plugin = {
     'avoid-unwrapped-text': require('./avoid-unwrapped-text'),
     'use-prefixed-imports': require('./use-prefixed-imports'),
     'lingui-msg-rule': require('./lingui-msg-rule'),
+    'require-named-account': require('./require-named-account'),
   },
 }
 

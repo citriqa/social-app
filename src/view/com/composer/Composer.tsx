@@ -44,7 +44,7 @@ import {scheduleOnUI} from 'react-native-worklets'
 import * as FileSystem from 'expo-file-system'
 import {type ImagePickerAsset} from 'expo-image-picker'
 import {type Client, type UriString} from '@atproto/lex'
-import {AtUri, type AtUriString} from '@atproto/syntax'
+import {AtUri, type AtUriString, type DidString} from '@atproto/syntax'
 import {BottomSheetPortalProvider} from '@bsky.app/bottom-sheet'
 import {type RichText} from '@bsky/sdk/richtext'
 import {plural} from '@lingui/core/macro'
@@ -87,15 +87,10 @@ import {
   useLanguagePrefs,
   useLanguagePrefsApi,
 } from '#/state/preferences/languages'
-import {usePreferencesQuery} from '#/state/queries/preferences'
+import {usePostInteractionSettingsQuery} from '#/state/queries/post-interaction-settings'
 import {useProfileQuery} from '#/state/queries/profile'
-import {resolveLinkQueryOptions} from '#/state/queries/resolve-link'
-import {
-  useAppviewClient,
-  useChatClient,
-  usePdsClient,
-  useSession,
-} from '#/state/session'
+import {accountResolveLinkQueryOptions} from '#/state/queries/resolve-link'
+import {useGetAccountClients, useSession} from '#/state/session'
 import {useComposerControls} from '#/state/shell/composer'
 import {type ComposerOpts, type OnPostSuccessData} from '#/state/shell/composer'
 import {CharProgress} from '#/view/com/composer/char-progress/CharProgress'
@@ -174,6 +169,7 @@ import {
   type PostDraft,
   type ThreadDraft,
 } from './state/composer'
+import {usePostingAccount} from './state/posting-account'
 import {
   NO_VIDEO,
   type NoVideoState,
@@ -270,16 +266,15 @@ export const ComposePost = ({
   const {currentAccount} = useSession()
   const t = useTheme()
   const ax = useAnalytics()
-  const client = useAppviewClient()
-  const chatClient = useChatClient()
-  const pdsClient = usePdsClient()
-  const queryClient = useQueryClient()
+  const getAccountClients = useGetAccountClients()
+  const postingAccount = usePostingAccount()
   /*
-   * The host the video service-auth token is minted for. This is the same value
-   * that seeds the session's PDS routing, so the audience always matches the host
-   * the upload actually reaches; a mismatch would 401 the upload.
+   * What was just published is read back for the screens the current account
+   * is looking at, so as the current account, whichever account posted.
    */
-  const currentDispatchUrl = currentAccount!.pdsUrl ?? currentAccount!.service
+  const getCurrentAccountAppview = async () =>
+    (await getAccountClients(currentAccount!.did)).appviewClient
+  const queryClient = useQueryClient()
   const {closeComposer} = useComposerControls()
   const {t: l, i18n} = useLingui()
   const requireAltTextEnabled = useRequireAltTextEnabled()
@@ -293,7 +288,9 @@ export const ComposePost = ({
     useSaveDraftMutation()
   const {mutate: cleanupPublishedDraft} = useCleanupPublishedDraftMutation()
   const {closeAllDialogs} = useDialogStateControlContext()
-  const {data: preferences} = usePreferencesQuery()
+  const postingInteractionSettings = usePostInteractionSettingsQuery({
+    accountDid: postingAccount.did,
+  })
   const navigation = useNavigation<NavigationProp>()
 
   const [isPublishing, setIsPublishing] = useState(false)
@@ -365,7 +362,10 @@ export const ComposePost = ({
       initQuoteUri: initQuote?.uri ?? initQuoteUri,
       initText,
       initMention,
-      initInteractionSettings: preferences?.postInteractionSettings,
+      initInteractionSettings:
+        postingInteractionSettings.status === 'ready'
+          ? postingInteractionSettings.value
+          : undefined,
     },
     createComposerState,
   )
@@ -381,8 +381,9 @@ export const ComposePost = ({
     initQuoteUri && !initQuote ? thread.posts[0].embed.quote?.uri : undefined,
   )
   const {data: uncheckedQuote, error: uncheckedQuoteError} = useQuery({
-    ...resolveLinkQueryOptions(
-      {appviewClient: client, chatClient},
+    ...accountResolveLinkQueryOptions(
+      getAccountClients,
+      postingAccount.did,
       uncheckedQuoteUri ?? '',
     ),
     enabled: !!uncheckedQuoteUri,
@@ -441,6 +442,35 @@ export const ComposePost = ({
       })
     },
     [activePost.id],
+  )
+
+  /*
+   * Video blobs are uploaded as soon as they are picked, so they go to the repo
+   * of the account that will publish the post.
+   */
+  const getVideoUploadTarget = useNonReactiveCallback(
+    async (postId: string, signal: AbortSignal) => {
+      try {
+        return await postingAccount.getClients()
+      } catch (e) {
+        logger.warn('composer: could not get clients to upload a video', {
+          safeMessage: e,
+        })
+        composerDispatch({
+          type: 'update_post',
+          postId,
+          postAction: {
+            type: 'embed_update_video',
+            videoAction: {
+              type: 'to_error',
+              error: l`Couldn’t upload the video. Try again.`,
+              signal,
+            },
+          },
+        })
+        return undefined
+      }
+    },
   )
 
   const selectVideo = useCallback(
@@ -509,6 +539,13 @@ export const ComposePost = ({
         return
       }
 
+      const uploadTarget = await getVideoUploadTarget(
+        postId,
+        abortController.signal,
+      )
+      if (!uploadTarget) {
+        return
+      }
       void processVideo(
         asset,
         videoAction => {
@@ -521,14 +558,14 @@ export const ComposePost = ({
             },
           })
         },
-        pdsClient,
-        currentDispatchUrl,
+        uploadTarget.pdsClient,
+        uploadTarget.dispatchUrl,
         abortController.signal,
         i18n,
         telemetry,
       )
     },
-    [l, i18n, pdsClient, currentDispatchUrl, composerDispatch, ax.metric],
+    [l, i18n, getVideoUploadTarget, composerDispatch, ax.metric],
   )
 
   const onInitVideo = useNonReactiveCallback(() => {
@@ -680,6 +717,13 @@ export const ComposePost = ({
         }
 
         // Start video compression and upload
+        const uploadTarget = await getVideoUploadTarget(
+          postId,
+          abortController.signal,
+        )
+        if (!uploadTarget) {
+          return
+        }
         void processVideo(
           asset,
           videoAction => {
@@ -692,8 +736,8 @@ export const ComposePost = ({
               },
             })
           },
-          pdsClient,
-          currentDispatchUrl,
+          uploadTarget.pdsClient,
+          uploadTarget.dispatchUrl,
           abortController.signal,
           i18n,
           telemetry,
@@ -705,7 +749,7 @@ export const ComposePost = ({
         })
       }
     },
-    [l, i18n, pdsClient, currentDispatchUrl, composerDispatch, ax.metric],
+    [l, i18n, getVideoUploadTarget, composerDispatch, ax.metric],
   )
 
   const handleSelectDraft = useCallback(
@@ -816,6 +860,7 @@ export const ComposePost = ({
       const result = await saveDraft({
         composerState,
         existingDraftId: composerState.draftId,
+        accountDid: postingAccount.did,
       })
       composerDispatch({type: 'mark_saved', draftId: result.draftId})
 
@@ -846,6 +891,7 @@ export const ComposePost = ({
     saveDraft,
     composerState,
     composerDispatch,
+    postingAccount.did,
     onClose,
     ax,
     validateDraftTextOrError,
@@ -864,6 +910,7 @@ export const ComposePost = ({
       const result = await saveDraft({
         composerState,
         existingDraftId: composerState.draftId,
+        accountDid: postingAccount.did,
       })
       composerDispatch({type: 'mark_saved', draftId: result.draftId})
       return {success: true}
@@ -875,6 +922,7 @@ export const ComposePost = ({
     saveDraft,
     composerState,
     composerDispatch,
+    postingAccount.did,
     validateDraftTextOrError,
     getDraftSaveError,
   ])
@@ -918,9 +966,12 @@ export const ComposePost = ({
   const handleClearComposer = useCallback(() => {
     composerDispatch({
       type: 'clear',
-      initInteractionSettings: preferences?.postInteractionSettings,
+      initInteractionSettings:
+        postingInteractionSettings.status === 'ready'
+          ? postingInteractionSettings.value
+          : undefined,
     })
-  }, [composerDispatch, preferences?.postInteractionSettings])
+  }, [composerDispatch, postingInteractionSettings])
 
   const insets = useSafeAreaInsets()
   const viewStyles = useMemo(
@@ -1021,7 +1072,11 @@ export const ComposePost = ({
     .map(post => post.embed.link!.uri)
   const linkQueries = useQueries({
     queries: linkUris.map(uri => ({
-      ...resolveLinkQueryOptions({appviewClient: client, chatClient}, uri),
+      ...accountResolveLinkQueryOptions(
+        getAccountClients,
+        postingAccount.did,
+        uri,
+      ),
       enabled: false,
     })),
   })
@@ -1117,9 +1172,7 @@ export const ComposePost = ({
           replyTo: replyTo?.uri,
           onStateChange: setPublishingStage,
           langs: currentLanguages,
-          appviewClient: client,
-          chatClient,
-          pdsClient,
+          clients: await postingAccount.getClients(),
         })
       ).uris[0]
 
@@ -1144,7 +1197,8 @@ export const ComposePost = ({
             5,
             _e => true,
             async () => {
-              const res = await client.call(
+              const appview = await getCurrentAccountAppview()
+              const res = await appview.call(
                 app.bsky.unspecced.getPostThreadV2,
                 {
                   anchor: postUri! as AtUriString,
@@ -1260,24 +1314,40 @@ export const ComposePost = ({
       })
       cleanupPublishedDraft({
         draftId: composerState.draftId,
+        // Drafts are loaded from the current account's drafts list.
+        accountDid: currentAccount!.did,
         originalLocalRefs: composerState.originalLocalRefs,
       })
     }
     setLangPrefs.savePostLanguageToHistory(fromPostLanguages(currentLanguages))
     if (initQuote) {
       // We want to wait for the quote count to update before we call `onPost`, which will refetch data
-      void whenAppViewReady(client, initQuote.uri, res => {
-        const anchor = res?.thread.at(0)
-        if (
-          bsky.isType(app.bsky.unspecced.defs.threadItemPost, anchor?.value) &&
-          anchor.value.post.quoteCount !== initQuote.quoteCount
-        ) {
+      void getCurrentAccountAppview()
+        .then(appview =>
+          whenAppViewReady(appview, initQuote.uri, res => {
+            const anchor = res?.thread.at(0)
+            if (
+              bsky.isType(
+                app.bsky.unspecced.defs.threadItemPost,
+                anchor?.value,
+              ) &&
+              anchor.value.post.quoteCount !== initQuote.quoteCount
+            ) {
+              onPost?.(postUri)
+              onPostSuccess?.(postSuccessData)
+              return true
+            }
+            return false
+          }),
+        )
+        .catch(e => {
+          logger.warn('composer: could not wait for the quoted post', {
+            safeMessage: e,
+          })
+          // The post went out; refresh the screens anyway.
           onPost?.(postUri)
           onPostSuccess?.(postSuccessData)
-          return true
-        }
-        return false
-      })
+        })
     } else {
       onPost?.(postUri)
       onPostSuccess?.(postSuccessData)
@@ -1313,9 +1383,8 @@ export const ComposePost = ({
   }, [
     l,
     ax,
-    client,
-    chatClient,
-    pdsClient,
+    getCurrentAccountAppview,
+    postingAccount,
     canPost,
     isPublishing,
     isSavingDraft,
@@ -1443,6 +1512,7 @@ export const ComposePost = ({
         onNudge={onLanguageNudge}
       />
       <ComposerPills
+        postingDid={postingAccount.did}
         isReply={!!replyTo}
         post={activePost}
         thread={composerState.thread}
@@ -1552,6 +1622,7 @@ export const ComposePost = ({
                   onSelectVideo={selectVideo}
                   onClearVideo={clearVideo}
                   onPublish={onComposerPostPublish}
+                  postingDid={postingAccount.did}
                   onError={setError}
                 />
                 {IS_WEBFooterSticky && post.id === activePost.id && (
@@ -1649,6 +1720,7 @@ let ComposerPost = memo(function ComposerPost({
   onSelectVideo,
   onError,
   onPublish,
+  postingDid,
 }: {
   post: PostDraft
   dispatch: (action: ComposerAction) => void
@@ -1667,11 +1739,11 @@ let ComposerPost = memo(function ComposerPost({
   ) => void | Promise<void>
   onError: (error: string) => void
   onPublish: (richtext: RichText) => void
+  /** The account the post will be published as. */
+  postingDid: DidString
 }) {
-  const {currentAccount} = useSession()
-  const currentDid = currentAccount!.did
   const {t: l} = useLingui()
-  const {data: currentProfile} = useProfileQuery({did: currentDid})
+  const {data: postingProfile} = useProfileQuery({did: postingDid})
   const richtext = post.richtext
   const isTextOnly = !post.embed.link && !post.embed.quote && !post.embed.media
   const forceMinHeight = IS_WEB && isTextOnly && isActive
@@ -1748,13 +1820,14 @@ let ComposerPost = memo(function ComposerPost({
       ]}>
       <View style={[a.flex_row, IS_NATIVE && a.flex_1]}>
         <UserAvatar
-          avatar={currentProfile?.avatar}
+          avatar={postingProfile?.avatar}
           size={42}
-          type={currentProfile?.associated?.labeler ? 'labeler' : 'user'}
+          type={postingProfile?.associated?.labeler ? 'labeler' : 'user'}
           style={[a.mt_xs]}
         />
         <TextInput
           ref={textInputRef}
+          accountDid={postingDid}
           style={[a.pt_xs]}
           richtext={richtext}
           placeholder={selectTextInputPlaceholder}
@@ -1830,6 +1903,7 @@ let ComposerPost = memo(function ComposerPost({
       )}
 
       <ComposerEmbeds
+        accountDid={postingDid}
         canRemoveQuote={canRemoveQuote}
         embed={post.embed}
         dispatch={dispatchPost}
@@ -1991,12 +2065,15 @@ function AltTextReminder({error}: {error: string}) {
 }
 
 function ComposerEmbeds({
+  accountDid,
   embed,
   dispatch,
   clearVideo,
   canRemoveQuote,
   isActivePost,
 }: {
+  /** The account the post will be published as, whose view is previewed. */
+  accountDid: DidString
   embed: EmbedDraft
   dispatch: (action: PostAction) => void
   clearVideo: () => void
@@ -2029,6 +2106,7 @@ function ComposerEmbeds({
       {!embed.media && embed.link && (
         <View style={[a.relative, a.mt_lg]} key={embed.link.uri}>
           <ExternalEmbedLink
+            accountDid={accountDid}
             uri={embed.link.uri}
             hasQuote={!!embed.quote}
             onRemove={() => dispatch({type: 'embed_remove_link'})}
@@ -2091,7 +2169,11 @@ function ComposerEmbeds({
         <View
           style={[a.pb_sm, video ? [a.pt_md] : [a.pt_xl], IS_WEB && [a.pb_md]]}>
           <View style={[a.relative]}>
-            <LazyQuoteEmbed uri={embed.quote.uri} linkDisabled />
+            <LazyQuoteEmbed
+              uri={embed.quote.uri}
+              accountDid={accountDid}
+              linkDisabled
+            />
             {canRemoveQuote && (
               <ExternalEmbedRemoveBtn
                 onRemove={() => dispatch({type: 'embed_remove_quote'})}
@@ -2106,12 +2188,14 @@ function ComposerEmbeds({
 }
 
 function ComposerPills({
+  postingDid,
   isReply,
   thread,
   post,
   dispatch,
   bottomBarAnimatedStyle,
 }: {
+  postingDid: DidString
   isReply: boolean
   thread: ThreadDraft
   post: PostDraft
@@ -2143,6 +2227,7 @@ function ComposerPills({
         showsHorizontalScrollIndicator={false}>
         {isReply ? null : (
           <ThreadgateBtn
+            accountDid={postingDid}
             postgate={thread.postgate}
             onChangePostgate={nextPostgate => {
               dispatch({type: 'update_postgate', postgate: nextPostgate})

@@ -409,6 +409,44 @@
     },
     {
       "files": [
+        "src/view/com/composer/**/*.{ts,tsx}",
+        "src/features/actAsOtherAccount/**/*.{ts,tsx}"
+      ],
+      "rules": {
+        "bsky-internal/require-named-account": [
+          "error",
+          {
+            "implicitImports": [
+              {
+                "source": "#/state/session",
+                "names": [
+                  "useAppviewClient",
+                  "usePdsClient",
+                  "useChatClient",
+                  "useMaybePdsClient",
+                  "useMaybeChatClient"
+                ]
+              },
+              {
+                "source": "#/state/queries/preferences",
+                "names": [
+                  "usePreferencesQuery"
+                ]
+              }
+            ],
+            "hooksTakingAccount": [
+              "useResolveLinkQuery",
+              "useActorAutocompleteQuery",
+              "useActorAutocompleteFn",
+              "useMyListsQuery",
+              "usePostInteractionSettingsMutation"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
         "src/logger/sentry/**/*.ts",
         "src/logger/__tests__/logger.test.ts"
       ],

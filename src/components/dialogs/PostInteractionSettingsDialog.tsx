@@ -1,6 +1,6 @@
 import {useCallback, useMemo, useState} from 'react'
 import {LayoutAnimation, Text as NestedText, View} from 'react-native'
-import {AtUri} from '@atproto/syntax'
+import {AtUri, type DidString} from '@atproto/syntax'
 import {msg} from '@lingui/core/macro'
 import {useLingui} from '@lingui/react'
 import {Plural, Trans} from '@lingui/react/macro'
@@ -67,6 +67,9 @@ export type PostInteractionSettingsFormProps = {
   onChangeThreadgateAllowUISettings: (v: ThreadgateAllowUISetting[]) => void
 
   replySettingsDisabled?: boolean
+
+  /** The account the post belongs to, whose lists are offered; the current one when unset. */
+  accountDid?: DidString
 }
 
 /**
@@ -77,6 +80,8 @@ export function PostInteractionSettingsControlledDialog({
   ...rest
 }: PostInteractionSettingsFormProps & {
   control: Dialog.DialogControlProps
+  /** The account the post will be published as. */
+  accountDid: DidString
 }) {
   const ax = useAnalytics()
   const onClose = useNonReactiveCallback(() => {
@@ -337,6 +342,7 @@ export function PostInteractionSettingsForm({
   isDirty,
   persist,
   onChangePersist,
+  accountDid,
 }: PostInteractionSettingsFormProps) {
   const t = useTheme()
   const {_} = useLingui()
@@ -346,7 +352,7 @@ export function PostInteractionSettingsForm({
     data: lists,
     isPending: isListsPending,
     isError: isListsError,
-  } = useMyListsQuery('curate')
+  } = useMyListsQuery('curate', {accountDid})
   const [quotesEnabled, setQuotesEnabled] = useState(
     !(
       postgate.embeddingRules &&
