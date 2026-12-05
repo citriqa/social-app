@@ -1,10 +1,12 @@
 import {useEffect, useMemo, useState} from 'react'
 import type * as AgeRange from 'expo-age-range'
+import {type Client} from '@atproto/lex'
 import {computeAgeAssuranceRegionAccess} from '@bsky/sdk/utils'
 
 import {getAge} from '#/lib/strings/time'
 import {useSession} from '#/state/session'
 import {
+  fetchAgeAssuranceServerDataForAccount,
   getConfigFromCache,
   getDeviceSignalsFromCacheForRegion,
   getOtherRequiredDataFromCache,
@@ -143,8 +145,27 @@ export function computeAgeAssuranceState({
 }
 
 /**
+ * The age assurance of a signed-in account other than the current one, which
+ * the app acts as without switching to it. Computed like the current account's,
+ * from server data fetched for that account just now. It is not kept up to
+ * date: call it again to see changes.
+ */
+export async function fetchAgeAssuranceForAccount({
+  appviewClient,
+  accountClient,
+}: {
+  appviewClient: Client
+  accountClient: Client
+}) {
+  await fetchAgeAssuranceServerDataForAccount({appviewClient, accountClient})
+  return unsafeGetAndComputeAgeAssurance({did: accountClient.assertDid})
+}
+
+/**
  * This is a last-ditch helper for out-of-band reads of the AA state, such as
- * during account creation. Don't use it for anything else.
+ * during account creation. Don't use it for anything else: it reads whatever is
+ * cached, however old. For an account the app acts as without it being
+ * current, use {@link fetchAgeAssuranceForAccount}, which fetches first.
  */
 export function unsafeGetAndComputeAgeAssurance({did}: {did: string}) {
   const config = getConfigFromCache()

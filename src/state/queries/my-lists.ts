@@ -1,29 +1,49 @@
+import {type DidString} from '@atproto/syntax'
 import {type QueryClient, useQuery} from '@tanstack/react-query'
 
 import {accumulate} from '#/lib/async/accumulate'
 import {STALE} from '#/state/queries'
-import {useAppviewClient, useSession} from '#/state/session'
+import {createViewerQueryKey, type QueryViewer} from '#/state/queries/util'
+import {
+  useAppviewClient,
+  useGetAccountClients,
+  useSession,
+} from '#/state/session'
 import {app} from '#/lexicons'
 
 export type MyListsFilter =
   'all' | 'curate' | 'mod' | 'all-including-subscribed'
 
 const RQKEY_ROOT = 'my-lists'
-export const RQKEY = (filter: MyListsFilter) => [RQKEY_ROOT, filter]
+export const RQKEY = (filter: MyListsFilter, viewer: QueryViewer) =>
+  createViewerQueryKey(RQKEY_ROOT, {filter, viewer})
 
-export function useMyListsQuery(filter: MyListsFilter) {
+export function useMyListsQuery(
+  filter: MyListsFilter,
+  {
+    accountDid,
+  }: {
+    /** The signed-in account whose lists to load; the current one when unset. */
+    accountDid?: DidString
+  } = {},
+) {
   const {currentAccount} = useSession()
-  const client = useAppviewClient()
+  const currentClient = useAppviewClient()
+  const getAccountClients = useGetAccountClients()
+  const actor = accountDid ?? currentAccount?.did
   return useQuery<app.bsky.graph.defs.ListView[]>({
     staleTime: STALE.MINUTES.ONE,
-    queryKey: RQKEY(filter),
+    queryKey: RQKEY(filter, actor ?? 'logged-out'),
     async queryFn() {
+      const client = accountDid
+        ? (await getAccountClients(accountDid)).appviewClient
+        : currentClient
       let lists: app.bsky.graph.defs.ListView[] = []
       const promises = [
         accumulate(cursor =>
           client
             .call(app.bsky.graph.getLists, {
-              actor: currentAccount!.did,
+              actor: actor!,
               cursor,
               limit: 50,
             })
@@ -83,13 +103,14 @@ export function useMyListsQuery(filter: MyListsFilter) {
       }
       return lists
     },
-    enabled: !!currentAccount,
+    enabled: !!actor,
   })
 }
 
 export function invalidate(qc: QueryClient, filter?: MyListsFilter) {
   if (filter) {
-    qc.invalidateQueries({queryKey: RQKEY(filter)})
+    // Every reader's lists for this filter.
+    qc.invalidateQueries({queryKey: [RQKEY_ROOT, {filter}]})
   } else {
     qc.invalidateQueries({queryKey: [RQKEY_ROOT]})
   }

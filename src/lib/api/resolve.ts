@@ -105,102 +105,157 @@ export type LinkResolvers = {
   chatClient: Client
 }
 
+/**
+ * What a link points at, which decides how {@link resolveLink} resolves it.
+ * Every target but a plain web page is read through the reader's session and
+ * carries their own view of it, such as whether they may quote a post.
+ */
+type LinkTarget =
+  | {type: 'short-link'}
+  | {type: 'post'}
+  | {type: 'feed'}
+  | {type: 'list'}
+  | {type: 'chat-invite'; code: string}
+  | {type: 'starter-pack'}
+  | {type: 'external'}
+
+function getLinkTarget(uri: string): LinkTarget {
+  if (isShortLink(uri)) {
+    return {type: 'short-link'}
+  }
+  if (isBskyPostUrl(uri)) {
+    return {type: 'post'}
+  }
+  if (isBskyCustomFeedUrl(uri)) {
+    return {type: 'feed'}
+  }
+  if (isBskyListUrl(uri)) {
+    return {type: 'list'}
+  }
+  const chatInviteCode = getChatInviteCodeFromUrl(uri)
+  if (chatInviteCode) {
+    return {type: 'chat-invite', code: chatInviteCode}
+  }
+  if (isBskyStartUrl(uri) || isBskyStarterPackUrl(uri)) {
+    return {type: 'starter-pack'}
+  }
+  return {type: 'external'}
+}
+
+/**
+ * Whether a link resolves to the same result for every reader. Only plain web
+ * pages do; any other {@link LinkTarget}, including one added later, is
+ * resolved per reader.
+ */
+export function resolvesSameForEveryAccount(uri: string): boolean {
+  return getLinkTarget(uri).type === 'external'
+}
+
 export async function resolveLink(
   {appviewClient, chatClient}: LinkResolvers,
   uri: string,
 ): Promise<ResolvedLink> {
-  if (isShortLink(uri)) {
+  let target = getLinkTarget(uri)
+  if (target.type === 'short-link') {
     uri = await resolveShortLink(uri)
+    target = getLinkTarget(uri)
   }
-  if (isBskyPostUrl(uri)) {
-    uri = convertBskyAppUrlIfNeeded(uri)
-    const [_0, user, _1, rkey] = uri.split('/').filter(Boolean)
-    const recordUri = makeRecordUri(user, 'app.bsky.feed.post', rkey)
-    const post = await getPost({uri: recordUri})
-    if (post.viewer?.embeddingDisabled) {
-      throw new EmbeddingDisabledError()
+  switch (target.type) {
+    case 'post': {
+      uri = convertBskyAppUrlIfNeeded(uri)
+      const [_0, user, _1, rkey] = uri.split('/').filter(Boolean)
+      const recordUri = makeRecordUri(user, 'app.bsky.feed.post', rkey)
+      const post = await getPost({uri: recordUri})
+      if (post.viewer?.embeddingDisabled) {
+        throw new EmbeddingDisabledError()
+      }
+      return {
+        type: 'record',
+        record: {
+          cid: post.cid,
+          uri: post.uri,
+        },
+        kind: 'post',
+        view: post,
+      }
     }
-    return {
-      type: 'record',
-      record: {
-        cid: post.cid,
-        uri: post.uri,
-      },
-      kind: 'post',
-      view: post,
+    case 'feed': {
+      uri = convertBskyAppUrlIfNeeded(uri)
+      const [_0, handleOrDid, _1, rkey] = uri.split('/').filter(Boolean)
+      const did = await fetchDid(handleOrDid)
+      const feed = makeRecordUri(did, 'app.bsky.feed.generator', rkey)
+      const data = await appviewClient.call(app.bsky.feed.getFeedGenerator, {
+        feed: feed,
+      })
+      return {
+        type: 'record',
+        record: {
+          uri: data.view.uri,
+          cid: data.view.cid,
+        },
+        kind: 'feed',
+        view: data.view,
+      }
     }
+    case 'list': {
+      uri = convertBskyAppUrlIfNeeded(uri)
+      const [_0, handleOrDid, _1, rkey] = uri.split('/').filter(Boolean)
+      const did = await fetchDid(handleOrDid)
+      const list = makeRecordUri(did, 'app.bsky.graph.list', rkey)
+      const data = await appviewClient.call(app.bsky.graph.getList, {
+        list: list,
+      })
+      return {
+        type: 'record',
+        record: {
+          uri: data.list.uri,
+          cid: data.list.cid,
+        },
+        kind: 'list',
+        view: data.list,
+      }
+    }
+    case 'chat-invite': {
+      const data = await chatClient.call(chat.bsky.group.getJoinLinkPreviews, {
+        codes: [target.code],
+      })
+      return {
+        type: 'chat-invite',
+        uri,
+        code: target.code,
+        view: data.joinLinkPreviews[0],
+      }
+    }
+    case 'starter-pack': {
+      const parsed = parseStarterPackUri(uri)
+      if (!parsed) {
+        throw new Error(
+          'Unexpectedly called getStarterPackAsEmbed with a non-starterpack url',
+        )
+      }
+      const did = await fetchDid(parsed.name)
+      const starterPack = createStarterPackUri({did, rkey: parsed.rkey})
+      const data = await appviewClient.call(app.bsky.graph.getStarterPack, {
+        starterPack: starterPack as AtUriString,
+      })
+      return {
+        type: 'record',
+        record: {
+          uri: data.starterPack.uri,
+          cid: data.starterPack.cid,
+        },
+        kind: 'starter-pack',
+        view: data.starterPack,
+      }
+    }
+    // A short link to another short link is not followed further.
+    case 'short-link':
+    case 'external':
+      return resolveExternal(uri)
+    default:
+      target satisfies never
+      return resolveExternal(uri)
   }
-  if (isBskyCustomFeedUrl(uri)) {
-    uri = convertBskyAppUrlIfNeeded(uri)
-    const [_0, handleOrDid, _1, rkey] = uri.split('/').filter(Boolean)
-    const did = await fetchDid(handleOrDid)
-    const feed = makeRecordUri(did, 'app.bsky.feed.generator', rkey)
-    const data = await appviewClient.call(app.bsky.feed.getFeedGenerator, {
-      feed: feed,
-    })
-    return {
-      type: 'record',
-      record: {
-        uri: data.view.uri,
-        cid: data.view.cid,
-      },
-      kind: 'feed',
-      view: data.view,
-    }
-  }
-  if (isBskyListUrl(uri)) {
-    uri = convertBskyAppUrlIfNeeded(uri)
-    const [_0, handleOrDid, _1, rkey] = uri.split('/').filter(Boolean)
-    const did = await fetchDid(handleOrDid)
-    const list = makeRecordUri(did, 'app.bsky.graph.list', rkey)
-    const data = await appviewClient.call(app.bsky.graph.getList, {
-      list: list,
-    })
-    return {
-      type: 'record',
-      record: {
-        uri: data.list.uri,
-        cid: data.list.cid,
-      },
-      kind: 'list',
-      view: data.list,
-    }
-  }
-  const chatInviteCode = getChatInviteCodeFromUrl(uri)
-  if (chatInviteCode) {
-    const data = await chatClient.call(chat.bsky.group.getJoinLinkPreviews, {
-      codes: [chatInviteCode],
-    })
-    return {
-      type: 'chat-invite',
-      uri,
-      code: chatInviteCode,
-      view: data.joinLinkPreviews[0],
-    }
-  }
-  if (isBskyStartUrl(uri) || isBskyStarterPackUrl(uri)) {
-    const parsed = parseStarterPackUri(uri)
-    if (!parsed) {
-      throw new Error(
-        'Unexpectedly called getStarterPackAsEmbed with a non-starterpack url',
-      )
-    }
-    const did = await fetchDid(parsed.name)
-    const starterPack = createStarterPackUri({did, rkey: parsed.rkey})
-    const data = await appviewClient.call(app.bsky.graph.getStarterPack, {
-      starterPack: starterPack as AtUriString,
-    })
-    return {
-      type: 'record',
-      record: {
-        uri: data.starterPack.uri,
-        cid: data.starterPack.cid,
-      },
-      kind: 'starter-pack',
-      view: data.starterPack,
-    }
-  }
-  return resolveExternal(uri)
 
   // Forked from useGetPost. TODO: move into RQ.
   async function getPost({uri}: {uri: string}) {

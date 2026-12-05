@@ -703,6 +703,26 @@ export function prefetchAgeAssuranceServerData({
   ])
 }
 
+/**
+ * {@link prefetchAgeAssuranceServerData} for a signed-in account the app acts
+ * as without it being current. Its server state is fetched afresh, rather than
+ * taken from a cache that may date from whenever the account was last current.
+ */
+export function fetchAgeAssuranceServerDataForAccount({
+  appviewClient,
+  accountClient,
+}: {
+  appviewClient: Client
+  accountClient: Client
+}) {
+  return Promise.allSettled([
+    configPrefetchPromise,
+    refetchServerState({appviewClient}),
+    prefetchOtherRequiredData({accountClient}),
+    prefetchDeviceSignals({appviewClient}),
+  ])
+}
+
 export function clearAgeAssuranceServerDataForDid({did}: {did: string}) {
   logger.debug(`clearAgeAssuranceServerDataForDid: ${did}`)
   qc.removeQueries({queryKey: createServerStateQueryKey({did}), exact: true})

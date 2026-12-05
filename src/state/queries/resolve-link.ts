@@ -1,3 +1,4 @@
+import {type DidString} from '@atproto/syntax'
 import {type QueryClient, queryOptions, useQuery} from '@tanstack/react-query'
 
 import {
@@ -5,13 +6,28 @@ import {
   type ResolvedLink,
   resolveGif,
   resolveLink,
+  resolvesSameForEveryAccount,
 } from '#/lib/api/resolve'
 import {STALE} from '#/state/queries/index'
-import {useAppviewClient, useChatClient} from '#/state/session'
+import {createViewerQueryKey, type QueryViewer} from '#/state/queries/util'
+import {
+  useAppviewClient,
+  useChatClient,
+  useGetAccountClients,
+} from '#/state/session'
 import {type Gif} from '#/features/gifPicker/types'
 
 export const RQKEY_LINK_ROOT = 'resolve-link'
-export const RQKEY_LINK = (url: string) => [RQKEY_LINK_ROOT, url]
+/*
+ * A resolved link carries the reader's own view of what it points at, such as
+ * whether they may quote a post, so it is cached per reader. Plain web pages
+ * resolve the same for everyone and are shared.
+ */
+export const RQKEY_LINK = (url: string, viewer: QueryViewer) =>
+  createViewerQueryKey(RQKEY_LINK_ROOT, {
+    url,
+    viewer: resolvesSameForEveryAccount(url) ? 'any' : viewer,
+  })
 
 export const RQKEY_GIF_ROOT = 'resolve-gif'
 export const RQKEY_GIF = (url: string) => [RQKEY_GIF_ROOT, url]
@@ -19,15 +35,44 @@ export const RQKEY_GIF = (url: string) => [RQKEY_GIF_ROOT, url]
 export function resolveLinkQueryOptions(clients: LinkResolvers, url: string) {
   return queryOptions({
     staleTime: STALE.HOURS.ONE,
-    queryKey: RQKEY_LINK(url),
+    queryKey: RQKEY_LINK(url, clients.appviewClient.did ?? 'logged-out'),
     queryFn: () => resolveLink(clients, url),
   })
 }
 
-export function useResolveLinkQuery(url: string) {
+/**
+ * {@link resolveLinkQueryOptions} as a signed-in account, current or not,
+ * through its own session.
+ */
+export function accountResolveLinkQueryOptions(
+  getAccountClients: ReturnType<typeof useGetAccountClients>,
+  accountDid: DidString,
+  url: string,
+) {
+  return queryOptions({
+    staleTime: STALE.HOURS.ONE,
+    queryKey: RQKEY_LINK(url, accountDid),
+    queryFn: async () => resolveLink(await getAccountClients(accountDid), url),
+  })
+}
+
+export function useResolveLinkQuery(
+  url: string,
+  {
+    accountDid,
+  }: {
+    /** Resolve as this signed-in account; the current one when unset. */
+    accountDid?: DidString
+  } = {},
+) {
   const appviewClient = useAppviewClient()
   const chatClient = useChatClient()
-  return useQuery(resolveLinkQueryOptions({appviewClient, chatClient}, url))
+  const getAccountClients = useGetAccountClients()
+  return useQuery(
+    accountDid
+      ? accountResolveLinkQueryOptions(getAccountClients, accountDid, url)
+      : resolveLinkQueryOptions({appviewClient, chatClient}, url),
+  )
 }
 export function fetchResolveLinkQuery(
   queryClient: QueryClient,
@@ -39,9 +84,11 @@ export function fetchResolveLinkQuery(
 export function precacheResolveLinkQuery(
   queryClient: QueryClient,
   url: string,
+  /** Whose view of the link `resolvedLink` is. */
+  viewer: QueryViewer,
   resolvedLink: ResolvedLink,
 ) {
-  queryClient.setQueryData(RQKEY_LINK(url), resolvedLink)
+  queryClient.setQueryData(RQKEY_LINK(url, viewer), resolvedLink)
 }
 
 /*
