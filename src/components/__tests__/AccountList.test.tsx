@@ -12,6 +12,7 @@ import {
 import {AccountList} from '#/components/AccountList'
 
 jest.mock('#/state/session', () => ({
+  isAccountSignedIn: () => true,
   useAppviewClient: jest.fn(),
   usePublicAppviewClient: jest.fn(),
   useSession: jest.fn(),

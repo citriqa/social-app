@@ -86,6 +86,84 @@ describe('signOutOnServer', () => {
     expect(mockUnregisterPushToken).toHaveBeenCalledTimes(1)
   })
 
+  it('refreshes an expired access token to unregister push, then revokes both tokens', async () => {
+    mockFetch = makeMockFetch({
+      'com.atproto.server.deleteSession': () => json({}),
+    })
+    await signOutOnServer(
+      [makeAccount({accessJwt: 'access-jwt-expired'})],
+      asStored,
+    )
+
+    expect(
+      callsTo('com.atproto.server.refreshSession').map(authorizationOf),
+    ).toEqual(['Bearer refresh-jwt'])
+    expect(
+      callsTo('com.atproto.server.getSession').map(authorizationOf),
+    ).toEqual(['Bearer access-jwt-2'])
+    expect(
+      callsTo('com.atproto.server.deleteSession').map(authorizationOf),
+    ).toEqual(['Bearer refresh-jwt-2', 'Bearer refresh-jwt'])
+  })
+
+  it('refreshes an access token the server rejects, then revokes both tokens', async () => {
+    let rejected = false
+    mockFetch = makeMockFetch({
+      'com.atproto.server.getSession': () => {
+        if (!rejected) {
+          rejected = true
+          return json({error: 'ExpiredToken', message: 'Token expired'}, 400)
+        }
+        return json({did: makeAccount().did, handle: makeAccount().handle})
+      },
+      'com.atproto.server.deleteSession': () => json({}),
+    })
+    await signOutOnServer([makeAccount()], asStored)
+
+    // Rejected once, then sent again with the refreshed access token.
+    const pushRequests = callsTo('com.atproto.server.getSession')
+    expect(pushRequests).toHaveLength(2)
+    expect(authorizationOf(pushRequests[1])).toBe('Bearer access-jwt-2')
+    expect(
+      callsTo('com.atproto.server.deleteSession').map(authorizationOf),
+    ).toEqual(['Bearer refresh-jwt-2', 'Bearer refresh-jwt'])
+  })
+
+  it('starts from the tokens a refresh still in flight elsewhere rotates to, and revokes the ones it replaced', async () => {
+    mockFetch = makeMockFetch({
+      'com.atproto.server.deleteSession': () => json({}),
+    })
+    let finish!: () => void
+    const done = signOutOnServer(
+      [makeAccount({refreshJwt: 'alice-refresh-jwt'})],
+      account =>
+        new Promise(resolve => {
+          finish = () =>
+            resolve([
+              account,
+              {
+                ...account,
+                accessJwt: 'alice-access-jwt-2',
+                refreshJwt: 'alice-refresh-jwt-2',
+              },
+            ])
+        }),
+    )
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(mockFetch).not.toHaveBeenCalled()
+
+    finish()
+    await done
+
+    expect(callsTo('com.atproto.server.refreshSession')).toEqual([])
+    expect(
+      callsTo('com.atproto.server.getSession').map(authorizationOf),
+    ).toEqual(['Bearer alice-access-jwt-2'])
+    expect(
+      callsTo('com.atproto.server.deleteSession').map(authorizationOf),
+    ).toEqual(['Bearer alice-refresh-jwt-2', 'Bearer alice-refresh-jwt'])
+  })
+
   it('does not unregister push with a session the server answered for another account', async () => {
     mockFetch = makeMockFetch({
       'com.atproto.server.refreshSession': () =>

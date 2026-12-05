@@ -82,7 +82,21 @@ export function configureModerationForAccount(
   }
 
   // The code below is actually relevant to production (and isn't global).
-  const labelerDids = readLabelers(account.did)
+  configureLabelersForAccount(bundle, account.did)
+
+  configureAdditionalModerationAuthorities()
+}
+
+/**
+ * Apply an account's cached labeler subscriptions to its clients. Unlike
+ * {@link configureModerationForAccount}, this changes no global state, so it
+ * also suits sessions of accounts other than the current one.
+ */
+export function configureLabelersForAccount(
+  bundle: ModerationSession,
+  did: string,
+) {
+  const labelerDids = readLabelers(did)
   if (labelerDids) {
     applyLabelersToClient(bundle.appviewClient, labelerDids)
     applyLabelersToClient(bundle.chatClient, labelerDids)
@@ -90,8 +104,6 @@ export function configureModerationForAccount(
     // If there are no headers in the storage, we'll not send them on the initial requests.
     // If we wanted to fix this, we could block on the preferences query here.
   }
-
-  configureAdditionalModerationAuthorities()
 }
 
 function switchToBskyAppLabeler() {

@@ -3,6 +3,7 @@ import {afterEach, beforeEach, describe, expect, it, jest} from '@jest/globals'
 import {act, render} from '@testing-library/react-native'
 
 import {type Schema} from '#/state/persisted/schema'
+import {com} from '#/lexicons'
 import {type SessionAccount} from '../types'
 import {
   emitSynced,
@@ -13,7 +14,7 @@ import {
 } from './mock-fetch'
 
 /*
- * Drives the real provider, session core and server sign-out
+ * Drives the real provider, session core, secondary pool and server sign-out
  * over a simulated PDS, to check that no two sessions spend the same refresh
  * token and that a sign-out revokes the token a refresh in flight rotates to.
  * Only the network, storage and the app shell are stubbed. The simulated PDS
@@ -98,6 +99,7 @@ jest.mock('#/state/events', () => ({
 jest.mock('../moderation', () => ({
   configureModerationForAccount: () => {},
   configureModerationForGuest: () => {},
+  configureLabelersForAccount: () => {},
 }))
 jest.mock('../diagnostics', () => ({
   ...jest.requireActual<object>('../diagnostics'),
@@ -486,6 +488,36 @@ describe('signing out on the server', () => {
     expect(retry.status).toBe(400)
   })
 
+  it('revokes a removed account with the token its secondary session rotated to', async () => {
+    const alice = makeNamedAccount('alice')
+    const bob = makeNamedAccount('bob')
+    const r = await renderWith([alice, bob], alice)
+    unmount = r.unmount
+
+    let clients!: Awaited<ReturnType<SessionApiContext['getAccountClients']>>
+    await act(async () => {
+      clients = await r.api().getAccountClients(bob.did)
+    })
+    // The server rejects the access token, so the secondary session refreshes.
+    mockServer.expiredAccess.add('bob-access-1')
+    mockServer.hold()
+    void act(() => {
+      clients.pdsClient.call(com.atproto.server.getSession, {}).catch(() => {})
+    })
+    await flush()
+
+    act(() => {
+      r.api().removeAccount(r.stored(bob.did)!)
+    })
+    await flush()
+    expect(mockServer.refreshesOf('bob-refresh-1').length).toBe(1)
+
+    await mockServer.release()
+    await flush()
+    expect(mockServer.revoked).toEqual(['bob-refresh-2'])
+    expect(mockServer.valid.has(bob.did)).toBe(false)
+  })
+
   it('revokes an account another tab added that this tab has not seen', async () => {
     const alice = makeNamedAccount('alice')
     const carol = makeNamedAccount('carol')
@@ -535,5 +567,173 @@ describe('signing out on the server', () => {
     await flush()
 
     expect(mockServer.valid.has(bob.did)).toBe(false)
+  })
+})
+
+describe('switching to an account another session is refreshing', () => {
+  /*
+   * A refresh that is never answered must not hold up a switch, so a switch
+   * does not wait for it. The server accepts a just-replaced refresh token for
+   * a grace period, and the late result is stored only while the account still
+   * holds the token it consumed.
+   */
+  it('does not wait for a secondary session’s resume', async () => {
+    const alice = makeNamedAccount('alice')
+    const bob = makeNamedAccount('bob', {accessJwt: 'bob-access-expired-1'})
+    mockExpired.add('bob-access-expired-1')
+    const r = await renderWith([alice, bob], alice)
+    unmount = r.unmount
+    mockServer.graceWindow = true
+
+    mockServer.hold()
+    void act(() => {
+      r.api()
+        .getAccountClients(bob.did as never)
+        .catch(() => {})
+    })
+    await flush()
+    expect(mockServer.refreshesOf('bob-refresh-1').length).toBe(1)
+    // Only that first refresh is held.
+    mockServer.holding = false
+
+    await act(async () => {
+      await r.api().resumeSession(r.stored(bob.did)!, true)
+    })
+    expect(r.session().currentAccount?.did).toBe(bob.did)
+    expect(r.stored(bob.did)?.refreshJwt).toBe('bob-refresh-3')
+
+    // The held refresh lands late, and does not replace the newer tokens.
+    await mockServer.release()
+    await flush()
+    expect(r.stored(bob.did)?.refreshJwt).toBe('bob-refresh-3')
+  })
+
+  it('does not wait for the replaced live bundle’s refresh when switching back', async () => {
+    const alice = makeNamedAccount('alice')
+    const bob = makeNamedAccount('bob')
+    const r = await renderWith([alice, bob], alice)
+    unmount = r.unmount
+    mockServer.graceWindow = true
+
+    // Alice's access token expires while she is current; the live bundle refreshes.
+    mockExpired.add('alice-access-1')
+    mockServer.hold()
+    void act(() => {
+      r.api()
+        .refreshSession()
+        .catch(() => {})
+    })
+    await flush()
+    expect(mockServer.refreshesOf('alice-refresh-1').length).toBe(1)
+    mockServer.holding = false
+
+    await act(async () => {
+      await r.api().resumeSession(r.stored(bob.did)!, true)
+    })
+    await act(async () => {
+      await r.api().resumeSession(r.stored(alice.did)!, true)
+    })
+    expect(r.session().currentAccount?.did).toBe(alice.did)
+    expect(r.stored(alice.did)?.refreshJwt).toBe('alice-refresh-3')
+
+    await mockServer.release()
+    await flush()
+    expect(r.stored(alice.did)?.refreshJwt).toBe('alice-refresh-3')
+  })
+
+  it('recovers from the late refresh’s tokens once the token it resumed with is rejected', async () => {
+    const alice = makeNamedAccount('alice')
+    const bob = makeNamedAccount('bob')
+    const r = await renderWith([alice, bob], alice)
+    unmount = r.unmount
+
+    // The live bundle refreshes while still current, and is then replaced.
+    mockServer.expiredAccess.add('alice-access-1')
+    mockServer.hold()
+    void act(() => {
+      r.api()
+        .refreshSession()
+        .catch(() => {})
+    })
+    await flush()
+    mockServer.holding = false
+    await act(async () => {
+      await r.api().resumeSession(r.stored(bob.did)!, true)
+    })
+
+    // Switching back resumes from the stored token that refresh is spending.
+    await act(async () => {
+      await r.api().resumeSession(r.stored(alice.did)!, true)
+    })
+    expect(r.session().currentAccount?.did).toBe(alice.did)
+
+    await mockServer.release()
+    await flush()
+    expect(r.stored(alice.did)?.refreshJwt).toBe('alice-refresh-2')
+
+    // Its own refresh of the spent token is rejected, and it adopts the stored one.
+    await act(async () => {
+      const {pdsClient} = await r.api().getAccountClients(alice.did)
+      await pdsClient.call(com.atproto.server.getSession, {}).catch(() => {})
+    })
+    await flush()
+    expect(r.session().currentAccount?.did).toBe(alice.did)
+    await act(async () => {
+      const {pdsClient} = await r.api().getAccountClients(alice.did)
+      await pdsClient.call(com.atproto.server.getSession, {})
+    })
+    expect(mockServer.authorized).toContain('alice-access-2')
+  })
+})
+
+describe('switching to an account rotated since the caller read it', () => {
+  async function rotateBobInPool() {
+    const alice = makeNamedAccount('alice')
+    const bob = makeNamedAccount('bob')
+    const r = await renderWith([alice, bob], alice)
+    unmount = r.unmount
+    // E.g. captured when the account switcher was opened.
+    const capturedBob = r.stored(bob.did)!
+
+    let clients!: Awaited<ReturnType<SessionApiContext['getAccountClients']>>
+    await act(async () => {
+      clients = await r.api().getAccountClients(bob.did)
+    })
+    // The server rejects the access token, so the pool session refreshes.
+    mockServer.expiredAccess.add('bob-access-1')
+    await act(async () => {
+      await clients.pdsClient.call(com.atproto.server.getSession, {})
+    })
+    await flush()
+    expect(r.stored(bob.did)?.refreshJwt).toBe('bob-refresh-2')
+    return {r, capturedBob}
+  }
+
+  it('resumes from the stored tokens, not the spent ones it was handed', async () => {
+    const {r, capturedBob} = await rotateBobInPool()
+
+    await act(async () => {
+      await r.api().resumeSession(capturedBob, true)
+    })
+    expect(r.session().currentAccount?.did).toBe(capturedBob.did)
+    expect(r.stored(capturedBob.did)?.refreshJwt).toBe('bob-refresh-2')
+    expect(
+      mockPersisted.latest.accounts.find(a => a.did === capturedBob.did)
+        ?.refreshJwt,
+    ).toBe('bob-refresh-2')
+  })
+
+  it('does not refresh the spent token it was handed', async () => {
+    const {r, capturedBob} = await rotateBobInPool()
+    mockExpired.add('bob-access-1')
+
+    let switched: Promise<void> | undefined
+    await act(async () => {
+      switched = r.api().resumeSession(capturedBob, true)
+      await switched.catch(() => {})
+    })
+    expect(mockServer.refreshesOf('bob-refresh-1').length).toBe(1)
+    await expect(switched).resolves.toBeUndefined()
+    expect(r.session().currentAccount?.did).toBe(capturedBob.did)
   })
 })

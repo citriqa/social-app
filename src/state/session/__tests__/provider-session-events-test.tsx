@@ -375,6 +375,43 @@ describe('expiry rescue', () => {
     expect(currentAccount()).toBe(undefined)
   })
 
+  /*
+   * The failure report says whether storage, read fresh at the moment of
+   * expiry, still held the dying token: that tells a stale tab apart from a
+   * token the server itself rejected.
+   */
+  it.each([
+    ['still stored the dying token', true],
+    ['no longer had the account', false],
+  ])(
+    'reports whether storage %s when the session drops',
+    async (_, persistedHasDyingToken) => {
+      const account = makeAccount()
+      const bundle = makeBundle(account)
+      const {onSessionChange} = await renderLoggedIn(account, bundle)
+      mockPersisted.latest = persistedHasDyingToken
+        ? {accounts: [account], currentAccount: account}
+        : {accounts: [], currentAccount: undefined}
+
+      act(() => {
+        onSessionChange(
+          bundle as unknown as SessionBundle,
+          DID,
+          'expired',
+          dyingData('refresh-jwt'),
+        )
+      })
+
+      expect(mockReportSessionFailure).toHaveBeenCalledTimes(1)
+      expect(mockReportSessionFailure).toHaveBeenCalledWith(bundle, {
+        phase: 'active',
+        // The reducer holds the dying token either way.
+        matchesCurrentSnapshot: true,
+        matchesPersistedSnapshot: persistedHasDyingToken,
+      })
+    },
+  )
+
   it('does not retry a generation that already failed', async () => {
     const account = makeAccount()
     const bundle = makeBundle(account)

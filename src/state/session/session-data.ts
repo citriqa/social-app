@@ -2,11 +2,13 @@ import {
   extractPdsEndpoint,
   type SessionData,
 } from '@atproto/lex-password-session'
+import {type DidString} from '@atproto/syntax'
 import {jwtDecode} from 'jwt-decode'
 
 import {BSKY_SERVICE} from '#/lib/constants'
 import {isJwtExpired} from '#/lib/jwt'
 import {hasProp} from '#/lib/type-guards'
+import {getOtherAccountDid} from './other-account'
 import {type SessionAccount} from './types'
 
 /** Whether an access token was issued for a queued (waitlisted) signup. */
@@ -86,7 +88,8 @@ export function isSessionExpired(account: SessionAccount) {
  * Whether a stored account holds tokens at all, expired or not. Session
  * bookkeeping (persisting, syncing between tabs, resuming, signing out on the
  * server) goes by this: a token past its expiry is still the account's until
- * the server rejects it.
+ * the server rejects it. What the user may act as goes by
+ * {@link isAccountSignedIn} instead.
  */
 export function hasSessionTokens(account: SessionAccount) {
   return !!account.refreshJwt
@@ -95,4 +98,24 @@ export function hasSessionTokens(account: SessionAccount) {
 /** The account signed out: the same entry without its tokens. */
 export function withoutSessionTokens(account: SessionAccount): SessionAccount {
   return {...account, accessJwt: undefined, refreshJwt: undefined}
+}
+
+/**
+ * Whether a stored account still holds a session the app can act with. Judged
+ * by the refresh token's own expiry only; the server may still have revoked
+ * it, which surfaces when the session is next used. Session bookkeeping uses
+ * {@link hasSessionTokens} instead.
+ */
+export function isAccountSignedIn(account: SessionAccount) {
+  return !!account.refreshJwt && !isJwtExpired(account.refreshJwt)
+}
+
+/** Signed-in accounts other than the current one. */
+export function getOtherSignedInAccounts(
+  accounts: readonly SessionAccount[],
+  currentDid: DidString | undefined,
+): SessionAccount[] {
+  return accounts.filter(
+    a => getOtherAccountDid(a.did, currentDid) && isAccountSignedIn(a),
+  )
 }

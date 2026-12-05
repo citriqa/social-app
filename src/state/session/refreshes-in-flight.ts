@@ -4,8 +4,9 @@ import {type SessionAccount} from './types'
 
 /**
  * Every session of each account that may still refresh its tokens: the live
- * bundle, a bundle being resumed for a switch or a cross-tab adoption, and a
- * live bundle that was replaced while its refresh was in flight.
+ * bundle, a bundle being resumed for a switch or a cross-tab adoption, a live
+ * bundle that was replaced while its refresh was in flight, and the secondary
+ * sessions (see `SecondarySessionPool`).
  *
  * A token must not be revoked while a refresh is spending it: that refresh
  * would rotate it to a new token the server still accepts. So a sign-out waits

@@ -11,6 +11,7 @@ import {
 } from 'react'
 import {type Client} from '@atproto/lex'
 import {type SessionData} from '@atproto/lex-password-session'
+import {type DidString} from '@atproto/syntax'
 
 import {logger} from '#/lib/notifications/util'
 import * as persisted from '#/state/persisted'
@@ -28,6 +29,14 @@ import {mergeAccountsForWrite} from './merge-accounts'
 import {type Action, getInitialState, reducer, type State} from './reducer'
 import {applyRotations, RefreshesInFlight} from './refreshes-in-flight'
 import {
+  type AccountClients,
+  SecondaryAccountSignedOutError,
+  type SecondarySessionChange,
+  SecondarySessionEvictedError,
+  SecondarySessionPool,
+  toAccountClients,
+} from './secondary-sessions'
+import {
   type AtpSessionEvent,
   bundleRefreshActivity,
   createSessionBundleAndLogin,
@@ -39,7 +48,11 @@ import {
   type SessionBundle,
   sessionDataToSessionAccount,
 } from './session-core'
-export {isSignupQueued} from './session-data'
+export {
+  getOtherSignedInAccounts,
+  isAccountSignedIn,
+  isSignupQueued,
+} from './session-data'
 import {
   addSessionDebugLog,
   getBundleId,
@@ -48,8 +61,12 @@ import {
   redactSessionData,
   redactState,
 } from './logging'
-import {hasSessionTokens} from './session-data'
+import {getOtherSignedInAccounts, hasSessionTokens} from './session-data'
 import {signOutOnServer} from './util'
+export {
+  type AccountClients,
+  SecondaryAccountSignedOutError,
+} from './secondary-sessions'
 export type {SessionAccount} from '#/state/session/types'
 
 import {clearPersistedQueryStorage} from '#/lib/persisted-query-storage'
@@ -86,6 +103,8 @@ const ApiContext = createContext<SessionApiContext>({
   removeAccount: () => {},
   partialRefreshSession: async () => {},
   refreshSession: () => Promise.resolve(undefined),
+  getAccountClients: did =>
+    Promise.reject(new SecondaryAccountSignedOutError(did)),
 })
 ApiContext.displayName = 'SessionApiContext'
 
@@ -275,6 +294,49 @@ function signedOutDids(prev: SessionAccount[], next: SessionAccount[]) {
 }
 
 /**
+ * A newer stored generation of an account's tokens to fall back on when
+ * `dyingRefreshJwt` is rejected: another tab may have rotated the token this
+ * one was still using. Records the dying token as failed, so a session that
+ * keeps expiring eventually gives up instead of looping.
+ */
+function findExpiryRescueCandidate({
+  store,
+  failedExpiryTokens,
+  accountDid,
+  dyingRefreshJwt,
+}: {
+  store: SessionStore
+  failedExpiryTokens: Map<string, Set<string>>
+  accountDid: string
+  dyingRefreshJwt: string
+}): SessionAccount | undefined {
+  let failedSet = failedExpiryTokens.get(accountDid)
+  if (!failedSet) {
+    failedSet = new Set()
+    failedExpiryTokens.set(accountDid, failedSet)
+  }
+  failedSet.add(dyingRefreshJwt)
+
+  const persistedCandidate = persisted
+    .readLatest('session')
+    .accounts.find(a => a.did === accountDid)
+  const reducerCandidate = store
+    .getState()
+    .accounts.find(a => a.did === accountDid)
+  return pickExpiryRescueCandidate({
+    dyingRefreshJwt,
+    candidates: [persistedCandidate, reducerCandidate],
+    failedRefreshJwts: failedSet,
+  })
+}
+
+/**
+ * How many times `getAccountClients` reads the stored account and asks for its
+ * clients before giving up on tokens that keep changing underneath it.
+ */
+const MAX_ACCOUNT_CLIENTS_ATTEMPTS = 3
+
+/**
  * How many times a resume starts over from the stored account when the
  * account's tokens change while it is in flight.
  */
@@ -285,6 +347,18 @@ const MAX_RESUME_ATTEMPTS = 3
  * when the resume fails.
  */
 const MAX_ADOPTION_ATTEMPTS = 3
+
+/**
+ * Whether `accounts` stores `refreshJwt` for `did`, for the session-failure
+ * diagnostic of a session that expired with that token.
+ */
+function storesRefreshJwt(
+  accounts: readonly SessionAccount[],
+  did: string,
+  refreshJwt: string,
+) {
+  return accounts.find(a => a.did === did)?.refreshJwt === refreshJwt
+}
 
 /**
  * The account as every tab sees it now: the latest stored entry, which holds
@@ -381,27 +455,17 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
           current.currentBundleState.did === accountDid &&
           dyingRefreshJwt
         ) {
-          let failedSet = failedExpiryTokensRef.current.get(accountDid)
-          if (!failedSet) {
-            failedSet = new Set()
-            failedExpiryTokensRef.current.set(accountDid, failedSet)
-          }
-          failedSet.add(dyingRefreshJwt)
-
-          const persistedCandidate = persisted
-            .readLatest('session')
-            .accounts.find(a => a.did === accountDid)
-          matchesPersistedSnapshot =
-            persistedCandidate?.refreshJwt === dyingRefreshJwt
-          const reducerCandidate = current.accounts.find(
-            a => a.did === accountDid,
-          )
-          const candidate = pickExpiryRescueCandidate({
+          matchesPersistedSnapshot = storesRefreshJwt(
+            persisted.readLatest('session').accounts,
+            accountDid,
             dyingRefreshJwt,
-            candidates: [persistedCandidate, reducerCandidate],
-            failedRefreshJwts: failedSet,
+          )
+          const candidate = findExpiryRescueCandidate({
+            store,
+            failedExpiryTokens: failedExpiryTokensRef.current,
+            accountDid,
+            dyingRefreshJwt,
           })
-
           if (candidate) {
             const rebuilt = createSessionBundleFromStoredAccount(
               candidate,
@@ -440,10 +504,11 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
         reportSessionFailure(bundle, {
           phase: 'active',
           matchesCurrentSnapshot: sessionData?.refreshJwt
-            ? store
-                .getState()
-                .accounts.find(account => account.did === accountDid)
-                ?.refreshJwt === sessionData.refreshJwt
+            ? storesRefreshJwt(
+                store.getState().accounts,
+                accountDid,
+                sessionData.refreshJwt,
+              )
             : undefined,
           matchesPersistedSnapshot,
         })
@@ -479,6 +544,83 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
   useInsertionEffect(() => {
     onSessionChangeRef.current = onSessionChange
   }, [onSessionChange])
+
+  /*
+   * Sessions for the signed-in accounts other than the current one. Their
+   * changes reach the store the way the live bundle's do: a rotation is stored,
+   * and a rejected token first looks for a newer stored generation to adopt.
+   */
+  const [secondaryPool] = useState(
+    () =>
+      new SecondarySessionPool((accountDid, change) => {
+        let storedChange: SecondarySessionChange = change
+        switch (change.type) {
+          case 'updated':
+            if (change.account.did === accountDid) {
+              failedExpiryTokensRef.current.get(accountDid)?.clear()
+            }
+            break
+          case 'rotated-in-flight':
+            break
+          case 'expired': {
+            const matchesPersistedSnapshot = storesRefreshJwt(
+              persisted.readLatest('session').accounts,
+              accountDid,
+              change.refreshJwt,
+            )
+            const candidate = findExpiryRescueCandidate({
+              store,
+              failedExpiryTokens: failedExpiryTokensRef.current,
+              accountDid,
+              dyingRefreshJwt: change.refreshJwt,
+            })
+            if (candidate) {
+              storedChange = {
+                type: 'updated',
+                previousRefreshJwt: change.refreshJwt,
+                account: candidate,
+              }
+            } else {
+              // Reported like the live bundle's expiry.
+              change.reportFailure?.({
+                phase: 'active',
+                matchesCurrentSnapshot: storesRefreshJwt(
+                  store.getState().accounts,
+                  accountDid,
+                  change.refreshJwt,
+                ),
+                matchesPersistedSnapshot,
+              })
+            }
+            break
+          }
+          default:
+            change satisfies never
+        }
+        store.dispatch({
+          type: 'received-secondary-session-event',
+          accountDid,
+          change: storedChange,
+        })
+      }, refreshes),
+  )
+  /*
+   * Kept in step with the store synchronously, on every dispatch rather than
+   * after the next render: a session must not refresh its account's tokens
+   * once the account is signed out, removed, switched to or updated elsewhere.
+   */
+  useEffect(() => {
+    const onStoreChange = () => {
+      const {accounts, currentBundleState} = store.getState()
+      secondaryPool.sync(accounts, currentBundleState.did)
+    }
+    onStoreChange()
+    const unsubscribe = store.subscribe(onStoreChange)
+    return () => {
+      unsubscribe()
+      secondaryPool.evictAll()
+    }
+  }, [store, secondaryPool])
 
   const createAccount = useCallback<SessionApiContext['createAccount']>(
     async (params, metrics) => {
@@ -609,13 +751,14 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
    * Make the stored account `did` current, resuming its session from the
    * tokens it holds.
    *
-   * The account is read as stored, not as the caller last saw it, and resumed
-   * from the newest tokens a refresh of a live bundle that was replaced
-   * already rotated to. A refresh still in flight is not waited for (see
-   * `RefreshesInFlight`): if its result changes the stored tokens before the
-   * resume lands, the resume starts over from them, a bounded number of
-   * times. If the account is signed out or removed meanwhile, it is not made
-   * current.
+   * The account's other sessions are stopped first (see
+   * `SecondarySessionPool.handOff`). The account is read as stored, not as the
+   * caller last saw it, and resumed from the newest tokens a refresh of one of
+   * its sessions, or of a live bundle that was replaced, already rotated to. A
+   * refresh still in flight is not waited for (see `RefreshesInFlight`): if
+   * its result changes the stored tokens before the resume lands, the resume
+   * starts over from them, a bounded number of times. If the account is
+   * signed out or removed meanwhile, it is not made current.
    *
    * Like other session work, a resume is dropped when newer work cancels it.
    * An adoption of the account another tab made current is not, as long as
@@ -633,75 +776,92 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
       const signal = cancelPendingTask()
       const isCancelled = () =>
         signal.aborted && !(isAdoption && store.isAdopting(did))
-      for (let attempt = 1; ; attempt++) {
-        const stored = readStoredAccount(did)
-        if (!stored || !hasSessionTokens(stored)) {
-          return
-        }
-        const resumedFrom = applyRotations(stored, refreshes.rotations(did))
-        const {bundle, account} = await createSessionBundleAndResume(
-          resumedFrom,
-          onSessionChange,
-          activity => refreshes.track(did, activity),
-        )
-
-        /*
-         * A cross-tab logout may clear or remove the account while resume
-         * is in flight, and another session may rotate its tokens. Check
-         * the account entry rather than the current did so ordinary account
-         * switching remains valid.
-         */
-        const latestRefreshJwt = readStoredAccount(did)?.refreshJwt
-        const isUnchanged =
-          !!latestRefreshJwt &&
-          (latestRefreshJwt === stored.refreshJwt ||
-            latestRefreshJwt === resumedFrom.refreshJwt)
-        if (isCancelled() || !isUnchanged) {
-          /*
-           * The bundle's resume may have spent the stored token. Its result
-           * is kept like that of a replaced bundle's refresh: only while
-           * the account still holds the token it consumed.
-           */
-          if (account.refreshJwt !== resumedFrom.refreshJwt) {
-            store.dispatch({
-              type: 'received-session-event',
-              bundle,
-              accountDid: did,
-              refreshedAccount: account,
-              previousRefreshJwt: resumedFrom.refreshJwt,
-              sessionEvent: 'update',
-            })
-          }
-          // The factory returns an armed bundle, so a dropped resume must dispose it.
-          disposeBundle(bundle)
-          if (isCancelled() || !latestRefreshJwt) {
+      /*
+       * The account is about to become current, and the bundle resumed here
+       * refreshes its tokens from the start; no secondary session may hold
+       * them until the resume has settled one way or the other.
+       */
+      const endHandOff = secondaryPool.handOff(did)
+      try {
+        for (let attempt = 1; ; attempt++) {
+          const stored = readStoredAccount(did)
+          if (!stored || !hasSessionTokens(stored)) {
             return
           }
-          if (attempt < MAX_RESUME_ATTEMPTS) {
-            continue
-          }
-          throw new Error(
-            'The tokens of the account kept changing while it was resumed',
+          const resumedFrom = applyRotations(stored, refreshes.rotations(did))
+          const {bundle, account} = await createSessionBundleAndResume(
+            resumedFrom,
+            onSessionChange,
+            activity => refreshes.track(did, activity),
           )
+
+          /*
+           * A cross-tab logout may clear or remove the account while resume
+           * is in flight, and another session may rotate its tokens. Check
+           * the account entry rather than the current did so ordinary account
+           * switching remains valid.
+           */
+          const latestRefreshJwt = readStoredAccount(did)?.refreshJwt
+          const isUnchanged =
+            !!latestRefreshJwt &&
+            (latestRefreshJwt === stored.refreshJwt ||
+              latestRefreshJwt === resumedFrom.refreshJwt)
+          if (isCancelled() || !isUnchanged) {
+            /*
+             * The bundle's resume may have spent the stored token. Its result
+             * is kept like that of a replaced bundle's refresh: only while
+             * the account still holds the token it consumed.
+             */
+            if (account.refreshJwt !== resumedFrom.refreshJwt) {
+              store.dispatch({
+                type: 'received-session-event',
+                bundle,
+                accountDid: did,
+                refreshedAccount: account,
+                previousRefreshJwt: resumedFrom.refreshJwt,
+                sessionEvent: 'update',
+              })
+            }
+            // The factory returns an armed bundle, so a dropped resume must dispose it.
+            disposeBundle(bundle)
+            if (isCancelled() || !latestRefreshJwt) {
+              return
+            }
+            if (attempt < MAX_RESUME_ATTEMPTS) {
+              continue
+            }
+            throw new Error(
+              'The tokens of the account kept changing while it was resumed',
+            )
+          }
+          store.dispatch({
+            type: 'switched-to-account',
+            newBundle: bundle,
+            newAccount: account,
+          })
+          addSessionDebugLog({
+            type: 'method:end',
+            method: 'resumeSession',
+            account: redactAccount(account),
+          })
+          if (isSwitchingAccounts) {
+            // reset onboarding flow on switch account
+            onboardingDispatch({type: 'skip'})
+          }
+          return
         }
-        store.dispatch({
-          type: 'switched-to-account',
-          newBundle: bundle,
-          newAccount: account,
-        })
-        addSessionDebugLog({
-          type: 'method:end',
-          method: 'resumeSession',
-          account: redactAccount(account),
-        })
-        if (isSwitchingAccounts) {
-          // reset onboarding flow on switch account
-          onboardingDispatch({type: 'skip'})
-        }
-        return
+      } finally {
+        endHandOff()
       }
     },
-    [store, refreshes, onSessionChange, cancelPendingTask, onboardingDispatch],
+    [
+      store,
+      refreshes,
+      secondaryPool,
+      onSessionChange,
+      cancelPendingTask,
+      onboardingDispatch,
+    ],
   )
 
   const resumeSession = useCallback<SessionApiContext['resumeSession']>(
@@ -824,6 +984,46 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
     return sessionDataToSessionAccount(after, after.service)
   }, [store])
 
+  const getAccountClients = useCallback<SessionApiContext['getAccountClients']>(
+    async did => {
+      for (let attempt = 1; ; attempt++) {
+        const {currentBundleState} = store.getState()
+        if (currentBundleState.did === did) {
+          return toAccountClients(
+            did,
+            currentBundleState.bundle as unknown as SessionBundle,
+          )
+        }
+        const account = readStoredAccount(did)
+        if (!account) {
+          throw new SecondaryAccountSignedOutError(did)
+        }
+        try {
+          return await secondaryPool.getClients(account)
+        } catch (e) {
+          /*
+           * The tokens read above may have been handed to the live bundle or
+           * replaced by a newer stored generation while this attempt was in
+           * flight; try again with the account as stored now. The attempts
+           * are bounded in case the stored tokens keep changing.
+           */
+          const latest = readStoredAccount(did)
+          const shouldRetry =
+            e instanceof SecondarySessionEvictedError ||
+            (e instanceof SecondaryAccountSignedOutError &&
+              !!latest &&
+              hasSessionTokens(latest) &&
+              latest.refreshJwt !== account.refreshJwt)
+          if (shouldRetry && attempt < MAX_ACCOUNT_CLIENTS_ATTEMPTS) {
+            continue
+          }
+          throw e
+        }
+      }
+    },
+    [store, secondaryPool],
+  )
+
   const removeAccount = useCallback<SessionApiContext['removeAccount']>(
     account => {
       addSessionDebugLog({
@@ -863,16 +1063,17 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
        * Cancel pending work when another tab logs out the account this tab
        * considers current. Do not cancel unrelated work between logged-out tabs.
        */
-      const syncedDid = syncedAccount?.refreshJwt
-        ? syncedAccount.did
-        : undefined
+      const syncedDid =
+        syncedAccount && hasSessionTokens(syncedAccount)
+          ? syncedAccount.did
+          : undefined
       if (
         syncedDid === undefined &&
         state.currentBundleState.did !== undefined
       ) {
         cancelPendingTask()
       }
-      if (syncedAccount && syncedAccount.refreshJwt) {
+      if (syncedAccount && hasSessionTokens(syncedAccount)) {
         if (syncedAccount.did !== state.currentBundleState.did) {
           // The leader refreshes before broadcasting, so followers receive fresh tokens.
           void adoptAccount(syncedAccount.did)
@@ -957,6 +1158,7 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
       removeAccount,
       partialRefreshSession,
       refreshSession,
+      getAccountClients,
     }),
     [
       createAccount,
@@ -967,6 +1169,7 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
       removeAccount,
       partialRefreshSession,
       refreshSession,
+      getAccountClients,
     ],
   )
 
@@ -1109,6 +1312,26 @@ export function useMaybePdsClient(): Client | null {
 export function useMaybeChatClient(): Client | null {
   const bundle = useContext(BundleContext)
   return bundle?.session ? bundle.chatClient : null
+}
+
+/**
+ * Signed-in accounts other than the current one; see
+ * {@link getOtherSignedInAccounts}.
+ */
+export function useOtherSignedInAccounts(): SessionAccount[] {
+  const {accounts, currentAccount} = useSession()
+  return getOtherSignedInAccounts(accounts, currentAccount?.did)
+}
+
+/**
+ * Returns a function resolving the clients of a signed-in account, current or
+ * not. Use it wherever code may act as an account other than the current one,
+ * so the account is always named. See `SessionApiContext.getAccountClients`.
+ */
+export function useGetAccountClients(): (
+  did: DidString,
+) => Promise<AccountClients> {
+  return useContext(ApiContext).getAccountClients
 }
 
 /**

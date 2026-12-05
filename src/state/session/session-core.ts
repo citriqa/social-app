@@ -18,7 +18,11 @@ import {
   getUnauthenticatedThrowingClient,
   routeSessionToPds,
 } from './clients'
-import {createSessionDiagnostics, reportSessionFailure} from './diagnostics'
+import {
+  createSessionDiagnostics,
+  reportSessionFailure,
+  type SessionFailureContext,
+} from './diagnostics'
 import {addSessionErrorLog} from './logging'
 import {
   configureModerationForAccount,
@@ -344,6 +348,10 @@ export function makeSessionHooks({
     },
     isFinished() {
       return (killed || deleted) && !refreshInFlight
+    },
+    /** Send the session-failure diagnostic for this session. */
+    reportFailure(context: SessionFailureContext) {
+      reportSessionFailure(diagnostics, context)
     },
   })
 }

@@ -1,6 +1,8 @@
 import {wrapSessionReducerForLogging} from './logging'
+import {type SecondarySessionChange} from './secondary-sessions'
 import {createPublicSessionBundle} from './session-core'
-import {type AtpSessionEvent, type SessionAccount} from './types'
+import {withoutSessionTokens} from './session-data'
+import {type AtpSessionEvent, refreshJwtOf, type SessionAccount} from './types'
 
 // Keep session internals outside the reducer's static view of a bundle.
 type OpaqueSessionBundle = {
@@ -27,6 +29,15 @@ export type Action =
       /** The refresh token a refresh consumed, for 'update' events. */
       previousRefreshJwt?: string
       sessionEvent: AtpSessionEvent
+    }
+  | {
+      /**
+       * A change reported by the secondary session of a non-current account,
+       * or by one retired or discarded while its refresh was in flight.
+       */
+      type: 'received-secondary-session-event'
+      accountDid: string
+      change: SecondarySessionChange
     }
   | {
       type: 'switched-to-account'
@@ -70,11 +81,11 @@ function createPublicBundleState(): BundleState {
 /**
  * Whether the refresh of a session that is no longer the account's live one
  * may be stored: one that was already in flight when its session was replaced,
- * or that a dropped resume made. It rotated the tokens on the server all the
- * same, which spent the stored refresh token, so its result is kept, but only
- * if it is for the same account and only while the stored entry still holds
- * the token that refresh consumed: an account signed out, removed or moved to
- * a newer generation meanwhile is left alone.
+ * retired or discarded, or that a dropped resume made. It rotated the tokens
+ * on the server all the same, which spent the stored refresh token, so its
+ * result is kept, but only if it is for the same account and only while the
+ * stored entry still holds the token that refresh consumed: an account signed
+ * out, removed or moved to a newer generation meanwhile is left alone.
  */
 function keepsInFlightRefresh(
   existingAccount: SessionAccount | undefined,
@@ -87,7 +98,7 @@ function keepsInFlightRefresh(
     !!existingAccount &&
     !!consumedRefreshJwt &&
     refreshedAccount?.did === accountDid &&
-    existingAccount.refreshJwt === consumedRefreshJwt
+    refreshJwtOf(existingAccount) === consumedRefreshJwt
   )
 }
 
@@ -152,16 +163,8 @@ let reducer = (state: State, action: Action): State => {
       return {
         accounts: state.accounts.map(a => {
           if (a.did === accountDid) {
-            if (refreshedAccount) {
-              return refreshedAccount
-            } else {
-              return {
-                ...a,
-                // If we didn't receive a refreshed account, clear out the tokens.
-                accessJwt: undefined,
-                refreshJwt: undefined,
-              }
-            }
+            // If we didn't receive a refreshed account, clear out the tokens.
+            return refreshedAccount ?? withoutSessionTokens(a)
           } else {
             return a
           }
@@ -169,6 +172,78 @@ let reducer = (state: State, action: Action): State => {
         currentBundleState: refreshedAccount
           ? state.currentBundleState
           : createPublicBundleState(), // Log out if expired.
+        needsPersist: true,
+      }
+    }
+    case 'received-secondary-session-event': {
+      const {accountDid, change} = action
+      if (
+        accountDid === state.currentBundleState.did &&
+        change.type !== 'rotated-in-flight'
+      ) {
+        // The live bundle owns the current account's tokens.
+        return state
+      }
+      const existingAccount = state.accounts.find(a => a.did === accountDid)
+      if (!existingAccount) {
+        // Removed while a request was in flight; don't resurrect it.
+        return state
+      }
+      /*
+       * Each change names the refresh token it is about. If that is no longer
+       * the stored one, the account was signed out, or its tokens were
+       * replaced since, and the change must not undo that.
+       */
+      const storedRefreshJwt = refreshJwtOf(existingAccount)
+      let nextAccount: SessionAccount
+      switch (change.type) {
+        case 'updated':
+          if (storedRefreshJwt !== change.previousRefreshJwt) {
+            return state
+          }
+          /*
+           * The account is built from the server's response. A session for
+           * another DID must not replace this account's entry, and the session
+           * that produced it can't be trusted either, so treat it like an
+           * expiry, as for the live bundle.
+           */
+          nextAccount =
+            change.account.did === accountDid
+              ? change.account
+              : withoutSessionTokens(existingAccount)
+          break
+        case 'rotated-in-flight':
+          // Kept like a replaced live bundle's refresh, whether or not the account is current now.
+          if (
+            !keepsInFlightRefresh(
+              existingAccount,
+              accountDid,
+              change.account,
+              change.previousRefreshJwt,
+            )
+          ) {
+            return state
+          }
+          nextAccount = change.account
+          break
+        case 'expired':
+          if (storedRefreshJwt !== change.refreshJwt) {
+            return state
+          }
+          nextAccount = withoutSessionTokens(existingAccount)
+          break
+        default:
+          change satisfies never
+          return state
+      }
+      if (JSON.stringify(existingAccount) === JSON.stringify(nextAccount)) {
+        return state
+      }
+      return {
+        ...state,
+        accounts: state.accounts.map(a =>
+          a.did === accountDid ? nextAccount : a,
+        ),
         needsPersist: true,
       }
     }
@@ -216,13 +291,7 @@ let reducer = (state: State, action: Action): State => {
       const accountDid = currentBundleState.did
       return {
         accounts: state.accounts.map(a =>
-          a.did === accountDid
-            ? {
-                ...a,
-                refreshJwt: undefined,
-                accessJwt: undefined,
-              }
-            : a,
+          a.did === accountDid ? withoutSessionTokens(a) : a,
         ),
         currentBundleState: createPublicBundleState(),
         needsPersist: true,
@@ -230,12 +299,8 @@ let reducer = (state: State, action: Action): State => {
     }
     case 'logged-out-every-account': {
       return {
-        accounts: state.accounts.map(a => ({
-          ...a,
-          // Clear tokens for *every* account (this is a hard logout).
-          refreshJwt: undefined,
-          accessJwt: undefined,
-        })),
+        // Clear tokens for *every* account (this is a hard logout).
+        accounts: state.accounts.map(withoutSessionTokens),
         currentBundleState: createPublicBundleState(),
         needsPersist: true,
       }
