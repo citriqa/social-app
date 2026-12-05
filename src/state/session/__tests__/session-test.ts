@@ -3,7 +3,7 @@ import {describe, expect, it, jest} from '@jest/globals'
 
 import {type Action, getInitialState, reducer, type State} from '../reducer'
 import {sessionDataToSessionAccount} from '../session-core'
-import {type SessionAccount} from '../types'
+import {refreshJwtOf, type SessionAccount} from '../types'
 
 jest.mock('jwt-decode', () => ({
   jwtDecode(_token: string) {
@@ -1776,6 +1776,183 @@ describe('session', () => {
     expect(state.currentBundleState.bundle).toBe(aliceBundle)
     expect(state.currentBundleState.did).toBe('alice-did')
     expect(state.needsPersist).toBe(true)
+  })
+
+  describe('secondary session events', () => {
+    function setUpAliceCurrentBobStored() {
+      const aliceAccount = makeAccount('https://alice.com', {
+        active: true,
+        did: 'alice-did',
+        handle: 'alice.test',
+        accessJwt: 'alice-access-jwt-1',
+        refreshJwt: 'alice-refresh-jwt-1',
+      })
+      const bobAccount = makeAccount('https://bob.com', {
+        active: true,
+        did: 'bob-did',
+        handle: 'bob.test',
+        accessJwt: 'bob-access-jwt-1',
+        refreshJwt: 'bob-refresh-jwt-1',
+      })
+      const state = run(getInitialState([]), [
+        {
+          type: 'switched-to-account',
+          newBundle: makeBundle('https://bob.com'),
+          newAccount: bobAccount,
+        },
+        {
+          type: 'switched-to-account',
+          newBundle: makeBundle('https://alice.com'),
+          newAccount: aliceAccount,
+        },
+      ])
+      state.needsPersist = false
+      return {state, aliceAccount, bobAccount}
+    }
+
+    function rotated(account: SessionAccount, refreshJwt: string) {
+      return {
+        type: 'updated' as const,
+        previousRefreshJwt: refreshJwtOf(account)!,
+        account: {
+          ...account,
+          accessJwt: refreshJwt.replace('refresh', 'access'),
+          refreshJwt,
+        },
+      }
+    }
+
+    it('persists rotated tokens of a non-current account', () => {
+      const {state: initial, bobAccount} = setUpAliceCurrentBobStored()
+      const currentBundle = initial.currentBundleState.bundle
+
+      const state = run(initial, [
+        {
+          type: 'received-secondary-session-event',
+          accountDid: bobAccount.did,
+          change: rotated(bobAccount, 'bob-refresh-jwt-2'),
+        },
+      ])
+
+      const bob = state.accounts.find(a => a.did === bobAccount.did)
+      expect(bob?.accessJwt).toBe('bob-access-jwt-2')
+      expect(bob?.refreshJwt).toBe('bob-refresh-jwt-2')
+      expect(state.currentBundleState.did).toBe('alice-did')
+      expect(state.currentBundleState.bundle).toBe(currentBundle)
+      expect(state.needsPersist).toBe(true)
+    })
+
+    it('ignores a rotation of a token that is no longer stored', () => {
+      const {state: initial, bobAccount} = setUpAliceCurrentBobStored()
+      const olderBob = {...bobAccount, refreshJwt: 'bob-refresh-jwt-0'}
+
+      const state = run(initial, [
+        {
+          type: 'received-secondary-session-event',
+          accountDid: bobAccount.did,
+          change: rotated(olderBob, 'bob-refresh-jwt-from-old-session'),
+        },
+      ])
+
+      expect(state).toBe(initial)
+    })
+
+    it('does not sign an account back in after every account signed out', () => {
+      const {state: initial, bobAccount} = setUpAliceCurrentBobStored()
+
+      const state = run(initial, [
+        {type: 'logged-out-every-account'},
+        // A refresh that was in flight lands after the sign-out.
+        {
+          type: 'received-secondary-session-event',
+          accountDid: bobAccount.did,
+          change: rotated(bobAccount, 'bob-refresh-jwt-2'),
+        },
+      ])
+
+      expect(state.accounts.map(a => a.refreshJwt)).toEqual([
+        undefined,
+        undefined,
+      ])
+    })
+
+    it('clears the tokens of a non-current account whose session died', () => {
+      const {
+        state: initial,
+        aliceAccount,
+        bobAccount,
+      } = setUpAliceCurrentBobStored()
+
+      const state = run(initial, [
+        {
+          type: 'received-secondary-session-event',
+          accountDid: bobAccount.did,
+          change: {type: 'expired', refreshJwt: refreshJwtOf(bobAccount)!},
+        },
+      ])
+
+      const bob = state.accounts.find(a => a.did === bobAccount.did)
+      expect(bob?.accessJwt).toBe(undefined)
+      expect(bob?.refreshJwt).toBe(undefined)
+      // The current account stays signed in.
+      expect(state.currentBundleState.did).toBe('alice-did')
+      expect(
+        state.accounts.find(a => a.did === aliceAccount.did)?.refreshJwt,
+      ).toBe('alice-refresh-jwt-1')
+    })
+
+    it('keeps newer tokens when an older one is reported dead', () => {
+      const {state: initial, bobAccount} = setUpAliceCurrentBobStored()
+      const olderBob = {...bobAccount, refreshJwt: 'bob-refresh-jwt-0'}
+
+      const state = run(initial, [
+        {
+          type: 'received-secondary-session-event',
+          accountDid: bobAccount.did,
+          change: {type: 'expired', refreshJwt: refreshJwtOf(olderBob)!},
+        },
+      ])
+
+      expect(state).toBe(initial)
+    })
+
+    it('ignores events for the current account', () => {
+      const {state: initial, aliceAccount} = setUpAliceCurrentBobStored()
+
+      const state = run(initial, [
+        {
+          type: 'received-secondary-session-event',
+          accountDid: aliceAccount.did,
+          change: rotated(aliceAccount, 'alice-refresh-jwt-stale'),
+        },
+        {
+          type: 'received-secondary-session-event',
+          accountDid: aliceAccount.did,
+          change: {type: 'expired', refreshJwt: refreshJwtOf(aliceAccount)!},
+        },
+      ])
+
+      expect(state).toBe(initial)
+    })
+
+    it('does not resurrect a removed account', () => {
+      const {state: initial, bobAccount} = setUpAliceCurrentBobStored()
+
+      let state = run(initial, [
+        {type: 'removed-account', accountDid: bobAccount.did},
+      ])
+      const afterRemoval = state
+      state = run(state, [
+        {
+          type: 'received-secondary-session-event',
+          accountDid: bobAccount.did,
+          change: rotated(bobAccount, 'bob-refresh-jwt-2'),
+        },
+      ])
+
+      expect(state).toBe(afterRemoval)
+      expect(state.accounts.map(a => a.did)).toEqual(['alice-did'])
+    })
   })
 })
 

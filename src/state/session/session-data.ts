@@ -81,3 +81,12 @@ export function sessionAccountToSessionData(
 export function isSessionExpired(account: SessionAccount) {
   return account.accessJwt ? isJwtExpired(account.accessJwt) : true
 }
+
+/**
+ * Whether a stored account still holds a session the app can act with. Judged
+ * by the refresh token's own expiry only; the server may still have revoked
+ * it, which surfaces when the session is next used.
+ */
+export function isAccountSignedIn(account: SessionAccount) {
+  return !!account.refreshJwt && !isJwtExpired(account.refreshJwt)
+}

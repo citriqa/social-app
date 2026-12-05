@@ -1,8 +1,9 @@
 import {unregisterPushToken} from '#/lib/notifications/notifications'
 import {logger} from '#/lib/notifications/util'
 import {wrapSessionReducerForLogging} from './logging'
+import {type SecondarySessionChange} from './secondary-sessions'
 import {createPublicSessionBundle} from './session-core'
-import {type AtpSessionEvent, type SessionAccount} from './types'
+import {type AtpSessionEvent, refreshJwtOf, type SessionAccount} from './types'
 import {createTemporaryClientsAndResume} from './util'
 
 // Keep session internals outside the reducer's static view of a bundle.
@@ -28,6 +29,12 @@ export type Action =
       accountDid: string
       refreshedAccount: SessionAccount | undefined
       sessionEvent: AtpSessionEvent
+    }
+  | {
+      // A change reported by the secondary session of a non-current account.
+      type: 'received-secondary-session-event'
+      accountDid: string
+      change: SecondarySessionChange
     }
   | {
       type: 'switched-to-account'
@@ -118,6 +125,56 @@ let reducer = (state: State, action: Action): State => {
         currentBundleState: refreshedAccount
           ? state.currentBundleState
           : createPublicBundleState(), // Log out if expired.
+        needsPersist: true,
+      }
+    }
+    case 'received-secondary-session-event': {
+      const {accountDid, change} = action
+      if (accountDid === state.currentBundleState.did) {
+        // The live bundle owns the current account's tokens.
+        return state
+      }
+      const existingAccount = state.accounts.find(a => a.did === accountDid)
+      if (!existingAccount) {
+        // Removed while a request was in flight; don't resurrect it.
+        return state
+      }
+      /*
+       * Each change names the refresh token it is about. If that is no longer
+       * the stored one, the account was signed out, or its tokens were
+       * replaced since, and the change must not undo that.
+       */
+      const storedRefreshJwt = refreshJwtOf(existingAccount)
+      let nextAccount: SessionAccount
+      switch (change.type) {
+        case 'updated':
+          if (storedRefreshJwt !== change.previousRefreshJwt) {
+            return state
+          }
+          nextAccount = change.account
+          break
+        case 'expired':
+          if (storedRefreshJwt !== change.refreshJwt) {
+            return state
+          }
+          nextAccount = {
+            ...existingAccount,
+            accessJwt: undefined,
+            refreshJwt: undefined,
+          }
+          break
+        default:
+          change satisfies never
+          return state
+      }
+      if (JSON.stringify(existingAccount) === JSON.stringify(nextAccount)) {
+        return state
+      }
+      return {
+        ...state,
+        accounts: state.accounts.map(a =>
+          a.did === accountDid ? nextAccount : a,
+        ),
         needsPersist: true,
       }
     }

@@ -1,7 +1,30 @@
+import {type SessionData} from '@atproto/lex-password-session'
+import {type DidString} from '@atproto/syntax'
+
 import {type PersistedAccount} from '#/state/persisted'
 import {type Metrics} from '#/analytics/metrics'
+import {type AccountClients} from './secondary-sessions'
 
 export type SessionAccount = PersistedAccount
+
+declare const refreshJwtBrand: unique symbol
+/**
+ * A refresh token as held by a stored account or a live session, obtained with
+ * {@link refreshJwtOf}. Reports about a specific token carry this type, so they
+ * can only name a token that was actually observed there, never an access
+ * token or an arbitrary string.
+ */
+export type RefreshJwt = string & {readonly [refreshJwtBrand]: true}
+
+/** The refresh token of a live session. */
+export function refreshJwtOf(source: SessionData): RefreshJwt
+/** The refresh token of a stored account, if it is signed in. */
+export function refreshJwtOf(source: SessionAccount): RefreshJwt | undefined
+export function refreshJwtOf(
+  source: SessionData | SessionAccount,
+): RefreshJwt | undefined {
+  return source.refreshJwt as RefreshJwt | undefined
+}
 
 /** Session-change events understood by the reducer and logging hooks. */
 export type AtpSessionEvent = 'update' | 'expired' | 'network-error'
@@ -65,4 +88,11 @@ export type SessionApiContext = {
    * and `SignupQueued` branches synchronously on the fresh `accessJwt`.
    */
   refreshSession: () => Promise<SessionAccount | undefined>
+  /**
+   * Clients that act as a signed-in account: the live session's for the
+   * current account, a secondary session's for any other. Reads the accounts
+   * as stored when called, not as last rendered. Rejects with
+   * `SecondaryAccountSignedOutError` for an account that is not signed in.
+   */
+  getAccountClients: (did: DidString) => Promise<AccountClients>
 }

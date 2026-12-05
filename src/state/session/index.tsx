@@ -11,6 +11,7 @@ import {
 } from 'react'
 import {type Client} from '@atproto/lex'
 import {type SessionData} from '@atproto/lex-password-session'
+import {type DidString} from '@atproto/syntax'
 
 import * as persisted from '#/state/persisted'
 import {useCloseAllActiveElements} from '#/state/util'
@@ -24,6 +25,13 @@ import {createSessionBundleAndCreateAccount} from './create-account'
 import {pickExpiryRescueCandidate} from './expiry-rescue'
 import {type Action, getInitialState, reducer, type State} from './reducer'
 import {
+  type AccountClients,
+  SecondaryAccountSignedOutError,
+  type SecondarySessionChange,
+  SecondarySessionPool,
+  toAccountClients,
+} from './secondary-sessions'
+import {
   type AtpSessionEvent,
   createSessionBundleAndLogin,
   createSessionBundleAndResume,
@@ -33,7 +41,7 @@ import {
   type SessionBundle,
   sessionDataToSessionAccount,
 } from './session-core'
-export {isSignupQueued} from './session-data'
+export {isAccountSignedIn, isSignupQueued} from './session-data'
 import {
   addSessionDebugLog,
   getBundleId,
@@ -42,10 +50,16 @@ import {
   redactSessionData,
   redactState,
 } from './logging'
+import {isAccountSignedIn} from './session-data'
+export {
+  type AccountClients,
+  SecondaryAccountSignedOutError,
+} from './secondary-sessions'
 export type {SessionAccount} from '#/state/session/types'
 
 import {clearPersistedQueryStorage} from '#/lib/persisted-query-storage'
 import {
+  type SessionAccount,
   type SessionApiContext,
   type SessionStateContext,
 } from '#/state/session/types'
@@ -77,6 +91,8 @@ const ApiContext = createContext<SessionApiContext>({
   removeAccount: () => {},
   partialRefreshSession: async () => {},
   refreshSession: () => Promise.resolve(undefined),
+  getAccountClients: did =>
+    Promise.reject(new SecondaryAccountSignedOutError(did)),
 })
 ApiContext.displayName = 'SessionApiContext'
 
@@ -122,6 +138,43 @@ class SessionStore {
     }
     this.listeners.forEach(listener => listener())
   }
+}
+
+/**
+ * A newer stored generation of an account's tokens to fall back on when
+ * `dyingRefreshJwt` is rejected: another tab may have rotated the token this
+ * one was still using. Records the dying token as failed, so a session that
+ * keeps expiring eventually gives up instead of looping.
+ */
+function findExpiryRescueCandidate({
+  store,
+  failedExpiryTokens,
+  accountDid,
+  dyingRefreshJwt,
+}: {
+  store: SessionStore
+  failedExpiryTokens: Map<string, Set<string>>
+  accountDid: string
+  dyingRefreshJwt: string
+}): SessionAccount | undefined {
+  let failedSet = failedExpiryTokens.get(accountDid)
+  if (!failedSet) {
+    failedSet = new Set()
+    failedExpiryTokens.set(accountDid, failedSet)
+  }
+  failedSet.add(dyingRefreshJwt)
+
+  const persistedCandidate = persisted
+    .readLatest('session')
+    .accounts.find(a => a.did === accountDid)
+  const reducerCandidate = store
+    .getState()
+    .accounts.find(a => a.did === accountDid)
+  return pickExpiryRescueCandidate({
+    dyingRefreshJwt,
+    candidates: [persistedCandidate, reducerCandidate],
+    failedRefreshJwts: failedSet,
+  })
 }
 
 export function Provider({children}: React.PropsWithChildren<{}>) {
@@ -207,25 +260,12 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
           current.currentBundleState.did === accountDid &&
           dyingRefreshJwt
         ) {
-          let failedSet = failedExpiryTokensRef.current.get(accountDid)
-          if (!failedSet) {
-            failedSet = new Set()
-            failedExpiryTokensRef.current.set(accountDid, failedSet)
-          }
-          failedSet.add(dyingRefreshJwt)
-
-          const persistedCandidate = persisted
-            .readLatest('session')
-            .accounts.find(a => a.did === accountDid)
-          const reducerCandidate = current.accounts.find(
-            a => a.did === accountDid,
-          )
-          const candidate = pickExpiryRescueCandidate({
+          const candidate = findExpiryRescueCandidate({
+            store,
+            failedExpiryTokens: failedExpiryTokensRef.current,
+            accountDid,
             dyingRefreshJwt,
-            candidates: [persistedCandidate, reducerCandidate],
-            failedRefreshJwts: failedSet,
           })
-
           if (candidate) {
             const rebuilt = createSessionBundleFromStoredAccount(
               candidate,
@@ -270,6 +310,63 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
   useInsertionEffect(() => {
     onSessionChangeRef.current = onSessionChange
   }, [onSessionChange])
+
+  /*
+   * Sessions for the signed-in accounts other than the current one. Their
+   * changes reach the store the way the live bundle's do: a rotation is stored,
+   * and a rejected token first looks for a newer stored generation to adopt.
+   */
+  const [secondaryPool] = useState(
+    () =>
+      new SecondarySessionPool((accountDid, change) => {
+        let storedChange: SecondarySessionChange = change
+        switch (change.type) {
+          case 'updated':
+            failedExpiryTokensRef.current.get(accountDid)?.clear()
+            break
+          case 'expired': {
+            const candidate = findExpiryRescueCandidate({
+              store,
+              failedExpiryTokens: failedExpiryTokensRef.current,
+              accountDid,
+              dyingRefreshJwt: change.refreshJwt,
+            })
+            if (candidate) {
+              storedChange = {
+                type: 'updated',
+                previousRefreshJwt: change.refreshJwt,
+                account: candidate,
+              }
+            }
+            break
+          }
+          default:
+            change satisfies never
+        }
+        store.dispatch({
+          type: 'received-secondary-session-event',
+          accountDid,
+          change: storedChange,
+        })
+      }),
+  )
+  /*
+   * Kept in step with the store synchronously, on every dispatch rather than
+   * after the next render: a session must not refresh its account's tokens
+   * once the account is signed out, removed, switched to or updated elsewhere.
+   */
+  useEffect(() => {
+    const syncSecondaryPool = () => {
+      const {accounts, currentBundleState} = store.getState()
+      secondaryPool.sync(accounts.filter(a => a.did !== currentBundleState.did))
+    }
+    syncSecondaryPool()
+    const unsubscribe = store.subscribe(syncSecondaryPool)
+    return () => {
+      unsubscribe()
+      secondaryPool.evictAll()
+    }
+  }, [store, secondaryPool])
 
   const createAccount = useCallback<SessionApiContext['createAccount']>(
     async (params, metrics) => {
@@ -410,6 +507,11 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
         account: redactAccount(storedAccount),
       })
       const signal = cancelPendingTask()
+      /*
+       * The account is about to become current, and its live bundle will
+       * refresh its tokens from now on; a secondary session must not as well.
+       */
+      secondaryPool.evict(storedAccount.did)
       const {bundle, account} = await createSessionBundleAndResume(
         storedAccount,
         onSessionChange,
@@ -446,7 +548,13 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
         onboardingDispatch({type: 'skip'})
       }
     },
-    [store, onSessionChange, cancelPendingTask, onboardingDispatch],
+    [
+      store,
+      secondaryPool,
+      onSessionChange,
+      cancelPendingTask,
+      onboardingDispatch,
+    ],
   )
 
   const partialRefreshSession = useCallback<
@@ -532,6 +640,41 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
      */
     return sessionDataToSessionAccount(after, after.service)
   }, [store])
+
+  const getAccountClients = useCallback<SessionApiContext['getAccountClients']>(
+    async did => {
+      const {currentBundleState} = store.getState()
+      if (currentBundleState.did === did) {
+        return toAccountClients(
+          did,
+          currentBundleState.bundle as unknown as SessionBundle,
+        )
+      }
+      const account = store.getState().accounts.find(a => a.did === did)
+      if (!account) {
+        throw new SecondaryAccountSignedOutError(did)
+      }
+      try {
+        return await secondaryPool.getClients(account)
+      } catch (e) {
+        /*
+         * A rejected token may have been replaced by a newer stored generation
+         * while this attempt failed; try once more with that.
+         */
+        const latest = store.getState().accounts.find(a => a.did === did)
+        if (
+          e instanceof SecondaryAccountSignedOutError &&
+          latest?.refreshJwt &&
+          latest.refreshJwt !== account.refreshJwt &&
+          store.getState().currentBundleState.did !== did
+        ) {
+          return secondaryPool.getClients(latest)
+        }
+        throw e
+      }
+    },
+    [store, secondaryPool],
+  )
 
   const removeAccount = useCallback<SessionApiContext['removeAccount']>(
     account => {
@@ -668,6 +811,7 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
       removeAccount,
       partialRefreshSession,
       refreshSession,
+      getAccountClients,
     }),
     [
       createAccount,
@@ -678,6 +822,7 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
       removeAccount,
       partialRefreshSession,
       refreshSession,
+      getAccountClients,
     ],
   )
 
@@ -820,6 +965,25 @@ export function useMaybePdsClient(): Client | null {
 export function useMaybeChatClient(): Client | null {
   const bundle = useContext(BundleContext)
   return bundle?.session ? bundle.chatClient : null
+}
+
+/** Signed-in accounts other than the current one. */
+export function useOtherSignedInAccounts(): SessionAccount[] {
+  const {accounts, currentAccount} = useSession()
+  return accounts.filter(
+    a => a.did !== currentAccount?.did && isAccountSignedIn(a),
+  )
+}
+
+/**
+ * Returns a function resolving the clients of a signed-in account, current or
+ * not. Use it wherever code may act as an account other than the current one,
+ * so the account is always named. See `SessionApiContext.getAccountClients`.
+ */
+export function useGetAccountClients(): (
+  did: DidString,
+) => Promise<AccountClients> {
+  return useContext(ApiContext).getAccountClients
 }
 
 /**
