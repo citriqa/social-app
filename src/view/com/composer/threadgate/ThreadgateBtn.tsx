@@ -1,15 +1,21 @@
 import {useEffect, useMemo, useState} from 'react'
 import {Keyboard, type StyleProp, type ViewStyle} from 'react-native'
 import {type AnimatedStyle} from 'react-native-reanimated'
-import {type AtUriString, toDatetimeString} from '@atproto/syntax'
+import {
+  type AtUriString,
+  type DidString,
+  toDatetimeString,
+} from '@atproto/syntax'
 import {Trans, useLingui} from '@lingui/react/macro'
 import deepEqual from 'fast-deep-equal'
 
 import {isNetworkError} from '#/lib/strings/errors'
 import {logger} from '#/logger'
-import {usePostInteractionSettingsMutation} from '#/state/queries/post-interaction-settings'
+import {
+  usePostInteractionSettingsMutation,
+  usePostInteractionSettingsQuery,
+} from '#/state/queries/post-interaction-settings'
 import {createPostgateRecord} from '#/state/queries/postgate/util'
-import {usePreferencesQuery} from '#/state/queries/preferences'
 import {
   type ThreadgateAllowUISetting,
   threadgateAllowUISettingToAllowRecordValue,
@@ -28,11 +34,15 @@ import {type app} from '#/lexicons'
 import {useThreadgateNudged} from '#/storage/hooks/threadgate-nudged'
 
 export function ThreadgateBtn({
+  accountDid,
   postgate,
   onChangePostgate,
   threadgateAllowUISettings,
   onChangeThreadgateAllowUISettings,
 }: {
+  /** The account the post will be published as. */
+  accountDid: DidString
+
   postgate: app.bsky.feed.postgate.Main
   onChangePostgate: (v: app.bsky.feed.postgate.Main) => void
 
@@ -64,7 +74,17 @@ export function ThreadgateBtn({
     setShowTooltip(false)
   }
 
-  const {data: preferences} = usePreferencesQuery()
+  const postInteractionSettings = usePostInteractionSettingsQuery({
+    accountDid,
+  })
+  /*
+   * The account's defaults, to tell whether the settings differ from them and
+   * so could be saved as new ones. That is not offered until they load.
+   */
+  const defaults =
+    postInteractionSettings.status === 'ready'
+      ? postInteractionSettings.value
+      : undefined
   const [persist, setPersist] = useState(false)
 
   const onPress = () => {
@@ -86,24 +106,25 @@ export function ThreadgateBtn({
     $type: 'app.bsky.feed.threadgate',
     post: '' as AtUriString,
     createdAt: toDatetimeString(new Date()),
-    allow: preferences?.postInteractionSettings.threadgateAllowRules,
+    allow: defaults?.threadgateAllowRules,
   })
   const prefPostgate = createPostgateRecord({
     post: '',
-    embeddingRules:
-      preferences?.postInteractionSettings?.postgateEmbeddingRules || [],
+    embeddingRules: defaults?.postgateEmbeddingRules || [],
   })
 
   const isDirty = useMemo(() => {
     const everybody = [{type: 'everybody'}]
     return (
-      !deepEqual(
+      !!defaults &&
+      (!deepEqual(
         threadgateAllowUISettings,
         prefThreadgateAllowUISettings ?? everybody,
       ) ||
-      !deepEqual(postgate.embeddingRules, prefPostgate?.embeddingRules ?? [])
+        !deepEqual(postgate.embeddingRules, prefPostgate?.embeddingRules ?? []))
     )
   }, [
+    defaults,
     prefThreadgateAllowUISettings,
     prefPostgate,
     threadgateAllowUISettings,
@@ -112,6 +133,7 @@ export function ThreadgateBtn({
 
   const {mutate: persistChanges, isPending: isSaving} =
     usePostInteractionSettingsMutation({
+      accountDid,
       onError: err => {
         if (!isNetworkError(err)) {
           logger.error('Failed to persist threadgate settings', {
@@ -185,6 +207,7 @@ export function ThreadgateBtn({
         isDirty={isDirty}
         persist={persist}
         onChangePersist={setPersist}
+        accountDid={accountDid}
       />
     </>
   )

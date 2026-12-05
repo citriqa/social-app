@@ -409,6 +409,95 @@
     },
     {
       "files": [
+        "src/view/com/composer/**/*.{ts,tsx}",
+        "src/features/actAsOtherAccount/**/*.{ts,tsx}",
+        "src/components/Post/Embed/LazyQuoteEmbed.tsx"
+      ],
+      "rules": {
+        "bsky-internal/require-named-account": [
+          "error",
+          {
+            "implicitImports": [
+              {
+                "source": "#/state/session",
+                "names": [
+                  "useAppviewClient",
+                  "usePdsClient",
+                  "useChatClient",
+                  "useMaybePdsClient",
+                  "useMaybeChatClient"
+                ]
+              },
+              {
+                "source": "#/state/queries/preferences",
+                "names": [
+                  "useAddSavedFeedsMutation",
+                  "useRemoveFeedMutation"
+                ]
+              },
+              {
+                "source": "#/state/queries/profile",
+                "names": [
+                  "useProfilesQuery"
+                ]
+              },
+              {
+                "source": "#/state/queries/post",
+                "names": [
+                  "useGetPost",
+                  "useGetPosts",
+                  "usePostLikeMutationQueue",
+                  "usePostRepostMutationQueue"
+                ]
+              },
+              {
+                "source": "#/state/queries/bookmarks/useBookmarkMutation",
+                "names": [
+                  "useBookmarkMutation"
+                ]
+              },
+              {
+                "source": "#/state/queries/join-links",
+                "names": [
+                  "usePrefetchJoinLinkPreviews",
+                  "useGetJoinLinkPreview"
+                ]
+              },
+              {
+                "source": "#/state/cache/profile-shadow",
+                "names": [
+                  "useProfileShadow",
+                  "useMaybeProfileShadow"
+                ]
+              }
+            ],
+            "hooksTakingAccount": [
+              "useResolveLinkQuery",
+              "useActorAutocompleteQuery",
+              "useActorAutocompleteFn",
+              "useMyListsQuery",
+              "usePostInteractionSettingsQuery",
+              "usePostInteractionSettingsMutation",
+              "usePreferencesQuery",
+              "useMyLabelersQuery",
+              "useLabelersDetailedInfoQuery",
+              "usePostQuery",
+              "useProfileQuery"
+            ],
+            "currentAccountCacheWrites": [
+              "precacheFeedFromGeneratorView",
+              "precacheList",
+              "precacheStarterPack",
+              "precachePost",
+              "precacheConvoQuery",
+              "unstableCacheProfileView"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
         "src/logger/sentry/**/*.ts",
         "src/logger/__tests__/logger.test.ts"
       ],

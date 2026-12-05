@@ -113,9 +113,12 @@ function quote(
     pdsCall,
     result: post(queryClient, {
       thread: threadToPost,
-      appviewClient: {call: appviewCall, did: 'did:plc:alice'} as never,
-      chatClient: {} as never,
-      pdsClient: {call: pdsCall, assertDid: 'did:plc:alice'} as never,
+      clients: {
+        did: 'did:plc:alice',
+        appviewClient: {call: appviewCall, did: 'did:plc:alice'} as never,
+        chatClient: {} as never,
+        pdsClient: {call: pdsCall, assertDid: 'did:plc:alice'} as never,
+      },
     }),
   }
 }

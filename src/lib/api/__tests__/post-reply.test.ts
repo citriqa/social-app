@@ -68,9 +68,12 @@ function reply(parent: {
     result: post(new QueryClient(), {
       thread: thread(),
       replyTo: PARENT,
-      appviewClient: {call: appviewCall} as never,
-      chatClient: {} as never,
-      pdsClient: {call: pdsCall, assertDid: 'did:plc:alice'} as never,
+      clients: {
+        did: 'did:plc:alice',
+        appviewClient: {call: appviewCall} as never,
+        chatClient: {} as never,
+        pdsClient: {call: pdsCall, assertDid: 'did:plc:alice'} as never,
+      },
     }),
   }
 }

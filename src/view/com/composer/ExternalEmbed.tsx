@@ -1,6 +1,7 @@
 import {useMemo} from 'react'
 import {type StyleProp, View, type ViewStyle} from 'react-native'
 import {type UriString} from '@atproto/lex'
+import {type DidString} from '@atproto/syntax'
 
 import {cleanError} from '#/lib/strings/errors'
 import {useModerationOpts} from '#/state/preferences/moderation-opts'
@@ -91,10 +92,13 @@ export const ExternalEmbedGif = ({
 }
 
 export const ExternalEmbedLink = ({
+  accountDid,
   uri,
   hasQuote,
   onRemove,
 }: {
+  /** The account whose view of the link to show. */
+  accountDid: DidString
   uri: UriString
   hasQuote: boolean
   onRemove: () => void
@@ -105,7 +109,7 @@ export const ExternalEmbedLink = ({
     ax.features.PostAtmosphereEmbedEnable,
   )
   const moderationOpts = useModerationOpts()
-  const {data, error} = useResolveLinkQuery(uri)
+  const {data, error} = useResolveLinkQuery(uri, {accountDid})
   const linkComponent = useMemo(() => {
     if (data) {
       if (data.type === 'external') {

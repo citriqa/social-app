@@ -33,6 +33,7 @@ import {
   createThreadgateRecord,
   threadgateAllowUISettingToAllowRecordValue,
 } from '#/state/queries/threadgate'
+import {type AccountClients} from '#/state/session'
 import {
   type EmbedDraft,
   type PostDraft,
@@ -51,23 +52,16 @@ interface PostOpts {
   replyTo?: string
   onStateChange?: (state: string) => void
   langs?: string[]
-  /*
-   * Facet/mention resolution and reply-root lookup are appview jobs - they
-   * resolve handles and read posts through the appview, and the public
-   * fallback keeps facet detection working when logged out.
+  /**
+   * The clients of the account publishing, from `useGetAccountClients`, so
+   * the author is always named rather than assumed to be the current account.
+   *
+   * Facet/mention resolution and reply-root lookup are appview jobs. A quoted
+   * chat invite link resolves its preview through the chat service. The repo
+   * write itself (applyWrites) plus every record blob (images, gallery items,
+   * link thumbnails, video captions) goes to the account's own PDS.
    */
-  appviewClient: Client
-  /*
-   * A quoted chat invite link resolves its preview through the chat service, so
-   * the embed resolver needs the chat client alongside the appview one.
-   */
-  chatClient: Client
-  /*
-   * The repo write itself (applyWrites) plus every record blob (images,
-   * gallery items, link thumbnails, video captions) goes to the account's own
-   * PDS, never the appview.
-   */
-  pdsClient: Client
+  clients: AccountClients
 }
 
 export async function post(queryClient: QueryClient, opts: PostOpts) {
@@ -80,7 +74,7 @@ export async function post(queryClient: QueryClient, opts: PostOpts) {
     | undefined
   if (opts.replyTo) {
     // Not awaited to avoid waterfalls.
-    replyPromise = resolveReply(opts.appviewClient, opts.replyTo)
+    replyPromise = resolveReply(opts.clients.appviewClient, opts.replyTo)
   }
 
   // add top 3 languages from user preferences if langs is provided
@@ -89,7 +83,7 @@ export async function post(queryClient: QueryClient, opts: PostOpts) {
     langs = opts.langs.slice(0, 3)
   }
 
-  const did = opts.pdsClient.assertDid
+  const did = opts.clients.pdsClient.assertDid
   const writes: com.atproto.repo.applyWrites.$InputBody['writes'] = []
   const uris: string[] = []
 
@@ -100,11 +94,11 @@ export async function post(queryClient: QueryClient, opts: PostOpts) {
     const draft = thread.posts[i]
 
     // Not awaited to avoid waterfalls.
-    const rtPromise = resolveRT(opts.appviewClient, draft.richtext)
+    const rtPromise = resolveRT(opts.clients.appviewClient, draft.richtext)
     const embedPromise = resolveEmbed(
-      opts.appviewClient,
-      opts.chatClient,
-      opts.pdsClient,
+      opts.clients.appviewClient,
+      opts.clients.chatClient,
+      opts.clients.pdsClient,
       queryClient,
       draft,
       opts.onStateChange,
@@ -189,7 +183,7 @@ export async function post(queryClient: QueryClient, opts: PostOpts) {
   }
 
   try {
-    await opts.pdsClient.call(com.atproto.repo.applyWrites, {
+    await opts.clients.pdsClient.call(com.atproto.repo.applyWrites, {
       repo: did,
       writes: writes,
       validate: true,

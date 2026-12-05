@@ -18,9 +18,13 @@ import {
   type InfiniteData,
   keepPreviousData,
   type QueryClient,
+  type QueryKey,
+  queryOptions,
+  skipToken,
   useMutation,
   useQuery,
   useQueryClient,
+  type UseQueryOptions,
 } from '@tanstack/react-query'
 
 import {uploadBlob} from '#/lib/api'
@@ -34,18 +38,21 @@ import {type ImageMeta} from '#/state/gallery'
 import {STALE} from '#/state/queries'
 import {resetProfilePostsQueries} from '#/state/queries/post-feed'
 import {RQKEY as PROFILE_FOLLOWS_RQKEY} from '#/state/queries/profile-follows'
+import {type GetAccountClients} from '#/state/queries/read-as-account'
 import {
   unstableCacheProfileView,
   useUnstableProfileViewCache,
 } from '#/state/queries/unstable-profile-cache'
-import {createQueryKey} from '#/state/queries/util'
+import {createQueryKey, createViewerQueryKey} from '#/state/queries/util'
 import {useUpdateProfileVerificationCache} from '#/state/queries/verification/useUpdateProfileVerificationCache'
 import {
   useAppviewClient,
+  useGetAccountClients,
   usePdsClient,
   usePublicAppviewClient,
   useSession,
 } from '#/state/session'
+import {useOtherAccountDid} from '#/state/session/useOtherAccountDid'
 import * as userActionHistory from '#/state/userActionHistory'
 import {useAnalytics} from '#/analytics'
 import {type Metrics, toClout} from '#/analytics/metrics'
@@ -78,33 +85,100 @@ const publicProfilesQueryKeyRoot = 'publicProfiles'
 export const publicProfilesQueryKey = (dids: string[]) =>
   createQueryKey(publicProfilesQueryKeyRoot, {dids})
 
+/**
+ * A profile as a signed-in account sees it.
+ */
 export function useProfileQuery({
   did,
+  accountDid,
   staleTime = STALE.SECONDS.FIFTEEN,
 }: {
   did: string | undefined
+  /**
+   * The account to read as; the current one when undefined. See
+   * `getOtherAccountDid`.
+   */
+  accountDid?: DidString
   staleTime?: number
 }) {
+  const otherAccountDid = useOtherAccountDid(accountDid)
   const client = useAppviewClient()
+  const getAccountClients = useGetAccountClients()
   const {getUnstableProfile} = useUnstableProfileViewCache()
-  return useQuery<app.bsky.actor.defs.ProfileViewDetailed>({
-    // WARNING
-    // this staleTime is load-bearing
-    // if you remove it, the UI infinite-loops
-    // -prf
-    staleTime,
-    refetchOnWindowFocus: true,
-    queryKey: RQKEY(did ?? ''),
-    queryFn: async () => {
-      return await client.call(app.bsky.actor.getProfile, {
-        actor: (did ?? '') as AtIdentifierString,
+  const options: UseQueryOptions<
+    app.bsky.actor.defs.ProfileViewDetailed,
+    Error,
+    app.bsky.actor.defs.ProfileViewDetailed,
+    QueryKey
+  > = otherAccountDid
+    ? accountProfileQueryOptions({
+        did,
+        accountDid: otherAccountDid,
+        getAccountClients,
+        staleTime,
       })
-    },
-    placeholderData: () => {
-      if (!did) return
-      return getUnstableProfile(did) as app.bsky.actor.defs.ProfileViewDetailed
-    },
-    enabled: !!did,
+    : {
+        // WARNING
+        // this staleTime is load-bearing
+        // if you remove it, the UI infinite-loops
+        // -prf
+        staleTime,
+        refetchOnWindowFocus: true,
+        queryKey: RQKEY(did ?? ''),
+        queryFn: async () => {
+          return await client.call(app.bsky.actor.getProfile, {
+            actor: (did ?? '') as AtIdentifierString,
+          })
+        },
+        placeholderData: () => {
+          if (!did) return
+          return getUnstableProfile(
+            did,
+          ) as app.bsky.actor.defs.ProfileViewDetailed
+        },
+        enabled: !!did,
+      }
+  return useQuery(options)
+}
+
+const accountProfileQueryKeyRoot = 'accountProfile'
+
+/**
+ * Query options for a profile as a signed-in account other than the current
+ * one sees it, read through its own session (see `getOtherAccountDid`). Only
+ * its own reads stand in for it: the current account's caches hold the
+ * current account's view.
+ */
+function accountProfileQueryOptions({
+  did,
+  accountDid,
+  getAccountClients,
+  staleTime,
+}: {
+  did: string | undefined
+  accountDid: DidString
+  getAccountClients: GetAccountClients
+  staleTime: number
+}) {
+  return queryOptions<
+    app.bsky.actor.defs.ProfileViewDetailed,
+    Error,
+    app.bsky.actor.defs.ProfileViewDetailed,
+    QueryKey
+  >({
+    staleTime,
+    queryKey: createViewerQueryKey(accountProfileQueryKeyRoot, {
+      did: did ?? '',
+      viewer: accountDid,
+    }),
+    queryFn: did
+      ? async () => {
+          const {appviewClient} = await getAccountClients(accountDid)
+          return await appviewClient.call(app.bsky.actor.getProfile, {
+            actor: did as AtIdentifierString,
+          })
+        }
+      : skipToken,
   })
 }
 

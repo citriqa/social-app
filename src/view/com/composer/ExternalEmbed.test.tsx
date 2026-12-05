@@ -80,6 +80,7 @@ jest.mock('#/components/Post/Embed/ListEmbed', () => ({}))
 jest.mock('#/components/StarterPack/StarterPackCard', () => ({}))
 jest.mock('#/components/Typography', () => ({}))
 
+const ACCOUNT_DID = 'did:web:viewer.test'
 const uri = 'https://owner.test/article'
 const ref = {
   uri: 'at://did:web:owner.test/site.standard.document/1',
@@ -155,7 +156,14 @@ it.each([
   ({atProvider, testID}) => {
     mockAtProvider = atProvider
     mockData = resolved({associatedRefs: [ref], labels: [label]})
-    render(<ExternalEmbedLink uri={uri} hasQuote={false} onRemove={() => {}} />)
+    render(
+      <ExternalEmbedLink
+        accountDid={ACCOUNT_DID}
+        uri={uri}
+        hasQuote={false}
+        onRemove={() => {}}
+      />,
+    )
 
     const hider = screen.getByTestId('contentHider')
     expect((hider.props.modui as ModerationUI).blur).toBe(true)
@@ -165,7 +173,14 @@ it.each([
 
 it('does not hide an unlabeled card preview', () => {
   mockData = resolved({associatedRefs: [ref]})
-  render(<ExternalEmbedLink uri={uri} hasQuote={false} onRemove={() => {}} />)
+  render(
+    <ExternalEmbedLink
+      accountDid={ACCOUNT_DID}
+      uri={uri}
+      hasQuote={false}
+      onRemove={() => {}}
+    />,
+  )
 
   const hider = screen.getByTestId('contentHider')
   expect((hider.props.modui as ModerationUI).blur).toBe(false)
@@ -174,7 +189,14 @@ it('does not hide an unlabeled card preview', () => {
 
 it('keeps a hidden card preview’s controls pressable', () => {
   mockData = resolved({associatedRefs: [ref], labels: [label]})
-  render(<ExternalEmbedLink uri={uri} hasQuote={false} onRemove={() => {}} />)
+  render(
+    <ExternalEmbedLink
+      accountDid={ACCOUNT_DID}
+      uri={uri}
+      hasQuote={false}
+      onRemove={() => {}}
+    />,
+  )
 
   const hider = screen.getByTestId('contentHider')
   expect((hider.props.modui as ModerationUI).blur).toBe(true)
@@ -183,7 +205,14 @@ it('keeps a hidden card preview’s controls pressable', () => {
 
 it('keeps a plain link preview out of reach', () => {
   mockData = resolved({})
-  render(<ExternalEmbedLink uri={uri} hasQuote={false} onRemove={() => {}} />)
+  render(
+    <ExternalEmbedLink
+      accountDid={ACCOUNT_DID}
+      uri={uri}
+      hasQuote={false}
+      onRemove={() => {}}
+    />,
+  )
 
   const preview = screen.getByTestId('externalEmbed', {
     includeHiddenElements: true,
@@ -212,7 +241,14 @@ it('keeps a plain link preview out of reach', () => {
 it('moderates an Atmosphere preview with the card’s own labels, as the feed does', () => {
   mockAtmosphereEnabled = true
   mockData = resolved({labels: [label]})
-  render(<ExternalEmbedLink uri={uri} hasQuote={false} onRemove={() => {}} />)
+  render(
+    <ExternalEmbedLink
+      accountDid={ACCOUNT_DID}
+      uri={uri}
+      hasQuote={false}
+      onRemove={() => {}}
+    />,
+  )
 
   expect(mockAtmosphereEmbed).toHaveBeenCalled()
   const {external} = mockAtmosphereEmbed.mock.calls.at(-1)![0] as {

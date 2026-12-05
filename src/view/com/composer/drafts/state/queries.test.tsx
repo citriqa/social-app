@@ -1,7 +1,7 @@
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query'
 import {act, renderHook, waitFor} from '@testing-library/react-native'
 
-import {useAppviewClient, useChatClient} from '#/state/session'
+import {useGetAccountClients} from '#/state/session'
 import {
   composerReducer,
   type ComposerState,
@@ -18,8 +18,8 @@ jest.mock('#/lib/async/timeout', () => ({
   timeout: () => Promise.resolve(),
 }))
 jest.mock('#/state/session', () => ({
-  useAppviewClient: jest.fn(),
-  useChatClient: jest.fn(),
+  useGetAccountClients: jest.fn(),
+  useSession: jest.fn(),
 }))
 jest.mock('#/analytics', () => ({useAnalytics: jest.fn()}))
 jest.mock('#/analytics/identifiers', () => ({getDeviceId: () => 'device'}))
@@ -52,6 +52,7 @@ const savedView = {
   draft: JSON.parse(JSON.stringify(draft)),
 }
 const composerState = {} as ComposerState
+const ACCOUNT_DID = 'did:plc:alice'
 
 function setup() {
   const queryClient = new QueryClient({
@@ -65,8 +66,14 @@ function setup() {
   const call = jest.fn((method: unknown) =>
     method === app.bsky.draft.getDrafts ? read() : write(),
   )
-  jest.mocked(useAppviewClient).mockReturnValue({call} as never)
-  jest.mocked(useChatClient).mockReturnValue({} as never)
+  jest.mocked(useGetAccountClients).mockReturnValue(did =>
+    Promise.resolve({
+      did,
+      appviewClient: {call},
+      chatClient: {},
+      pdsClient: {},
+    } as never),
+  )
   jest.mocked(composerStateToDraft).mockResolvedValue({
     draft,
     localRefPaths: new Map(),
@@ -94,7 +101,10 @@ it('waits for a newly created draft before invalidating the list', async () => {
   )
   let save!: ReturnType<typeof hook.result.current.mutateAsync>
   act(() => {
-    save = hook.result.current.mutateAsync({composerState})
+    save = hook.result.current.mutateAsync({
+      composerState,
+      accountDid: ACCOUNT_DID,
+    })
   })
   await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
   expect(hook.result.current.isPending).toBe(true)
@@ -117,6 +127,7 @@ it('waits for the updated contents rather than accepting an existing draft ID', 
     hook.result.current.mutateAsync({
       composerState,
       existingDraftId: savedView.id,
+      accountDid: ACCOUNT_DID,
     }),
   )
   expect(call).toHaveBeenCalledWith(app.bsky.draft.updateDraft, {
@@ -129,7 +140,9 @@ it('waits for the updated contents rather than accepting an existing draft ID', 
 it('retries a transient read failure without repeating the write', async () => {
   const {hook, read, write} = setup()
   read.mockRejectedValueOnce(new Error('Temporary read failure'))
-  await act(() => hook.result.current.mutateAsync({composerState}))
+  await act(() =>
+    hook.result.current.mutateAsync({composerState, accountDid: ACCOUNT_DID}),
+  )
   expect(read).toHaveBeenCalledTimes(2)
   expect(write).toHaveBeenCalledTimes(1)
   expect(logger.warn).not.toHaveBeenCalled()
@@ -146,7 +159,10 @@ it.each(['missing', 'error'])(
     }
     await act(async () => {
       await expect(
-        hook.result.current.mutateAsync({composerState}),
+        hook.result.current.mutateAsync({
+          composerState,
+          accountDid: ACCOUNT_DID,
+        }),
       ).resolves.toMatchObject({draftId: savedView.id})
     })
     expect(read).toHaveBeenCalledTimes(5)
@@ -164,7 +180,7 @@ it('does not poll when the write fails', async () => {
   write.mockRejectedValue(new Error('Save failed'))
   await act(async () => {
     await expect(
-      hook.result.current.mutateAsync({composerState}),
+      hook.result.current.mutateAsync({composerState, accountDid: ACCOUNT_DID}),
     ).rejects.toThrow('Save failed')
   })
   expect(read).not.toHaveBeenCalled()
@@ -190,7 +206,10 @@ it('deletes the media copies of an earlier save of a new draft', async () => {
     localRefPaths: new Map([['image:first', '/cache/photo.jpg']]),
   })
   const first = await act(() =>
-    hook.result.current.mutateAsync({composerState: state}),
+    hook.result.current.mutateAsync({
+      composerState: state,
+      accountDid: ACCOUNT_DID,
+    }),
   )
   state = composerReducer(state, {
     type: 'mark_saved',
@@ -206,6 +225,7 @@ it('deletes the media copies of an earlier save of a new draft', async () => {
     hook.result.current.mutateAsync({
       composerState: state,
       existingDraftId: state.draftId,
+      accountDid: ACCOUNT_DID,
     }),
   )
 

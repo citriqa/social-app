@@ -314,6 +314,7 @@ function Inner({
                 />
                 <TextInput
                   ref={textInputRef}
+                  accountDid={post.author.did}
                   style={[a.pt_xs]}
                   richtext={richtext}
                   placeholder={l`What's up?`}

@@ -77,6 +77,7 @@ export function useActAsOtherAccount({
   const {t: l} = useLingui()
   const ax = useAnalytics()
   const isEnabled = ax.features.enabled(ax.features.ActAsOtherAccountEnable)
+  // oxlint-disable-next-line bsky-internal/require-named-account -- only to list the other signed-in accounts
   const {accounts, currentAccount} = useSession()
   /*
    * As `useOtherSignedInAccounts`, which reads every account's tokens, but

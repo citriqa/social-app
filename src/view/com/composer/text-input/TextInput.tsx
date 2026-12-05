@@ -39,6 +39,7 @@ interface Selection {
 
 export function TextInput({
   ref,
+  accountDid,
   richtext,
   placeholder,
   hasRightPadding,
@@ -243,6 +244,7 @@ export function TextInput({
         </RNTextInput>
       </TextInputWrapper>
       <Autocomplete
+        accountDid={accountDid}
         prefix={autocompletePrefix}
         onSelect={onSelectAutocompleteItem}
       />
