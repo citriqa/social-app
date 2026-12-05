@@ -458,6 +458,16 @@ export type Events = {
     persist: boolean
     hasChanged: boolean
   }
+  /** Fires when the composer's avatar opens the picker of accounts to post as. */
+  'composer:postingAccount:open': {}
+  /**
+   * Fires when an account is picked to post as. `needsEmailVerification` is an
+   * account that cannot post until it verifies its email.
+   */
+  'composer:postingAccount:select': {
+    isCurrentAccount: boolean
+    result: 'selected' | 'needsEmailVerification' | 'error'
+  }
   'composer:open': {
     logContext:
       'Fab' | 'PostReply' | 'QuotePost' | 'ProfileFeed' | 'Deeplink' | 'Other'
@@ -516,6 +526,8 @@ export type Events = {
     hasQuote: boolean
     langs: string
     logContext: 'Composer'
+    /** Published as a signed-in account other than the current one. */
+    isOtherAccount: boolean
   }
   'thread:create': {
     postCount: number

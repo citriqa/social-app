@@ -25,12 +25,14 @@ export const moderationOptsContext = createContext<ModerationOpts | undefined>(
 moderationOptsContext.displayName = 'ModerationOptsContext'
 
 /**
- * Replaces the viewer's moderation settings for everything below it. Used by
- * the moderation playground (`DebugMod`) to render content under made-up
- * settings.
+ * Replaces the viewer's moderation settings for everything below it: in the
+ * moderation playground (`DebugMod`), with made-up settings, and in the
+ * composer, with those of the account posting. Until they are ready, consumers
+ * see no settings, as during the app's own initial load, rather than falling
+ * back to the current account's.
  */
 export const moderationOptsOverrideContext = createContext<
-  ModerationOpts | undefined
+  Loadable<ModerationOpts> | undefined
 >(undefined)
 moderationOptsOverrideContext.displayName = 'ModerationOptsOverrideContext'
 
@@ -42,7 +44,10 @@ moderationOptsOverrideContext.displayName = 'ModerationOptsOverrideContext'
 export function useModerationOpts() {
   const override = useContext(moderationOptsOverrideContext)
   const moderationOpts = useContext(moderationOptsContext)
-  return override ?? moderationOpts
+  if (override) {
+    return override.status === 'ready' ? override.value : undefined
+  }
+  return moderationOpts
 }
 
 export function Provider({children}: React.PropsWithChildren<{}>) {

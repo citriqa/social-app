@@ -140,13 +140,20 @@ export function useSaveDraftMutation() {
       composerState,
       existingDraftId,
       accountDid,
+      existingDraftAccountDid = accountDid,
     }: {
       composerState: ComposerState
       existingDraftId?: string
-      /** The account the post will be published as, whose drafts hold it. */
+      /**
+       * The account the post will be published as, whose drafts hold it. A
+       * draft held by another account's drafts moves here.
+       */
       accountDid: DidString
+      /** The account whose drafts hold the existing draft, if not `accountDid`. */
+      existingDraftAccountDid?: DidString
     }): Promise<{
       draftId: string
+      accountDid: DidString
       draft: app.bsky.draft.defs.Draft
       localRefPaths: Map<string, string>
       originalLocalRefs: Set<string> | undefined
@@ -169,7 +176,7 @@ export function useSaveDraftMutation() {
 
       // 1. NETWORK FIRST - Update/create server draft
       let draftId: string
-      if (existingDraftId) {
+      if (existingDraftId && existingDraftAccountDid === accountDid) {
         // Update existing draft
         logger.debug('updating existing draft on server', {
           draftId: existingDraftId,
@@ -187,11 +194,20 @@ export function useSaveDraftMutation() {
         const data = await client.call(app.bsky.draft.createDraft, {draft})
         draftId = data.id
         logger.debug('created new draft', {draftId})
+
+        if (existingDraftId) {
+          await removeMovedDraft(
+            getAccountClients,
+            existingDraftAccountDid,
+            existingDraftId,
+          )
+        }
       }
 
       // Return data needed for onSuccess
       return {
         draftId,
+        accountDid,
         draft,
         localRefPaths,
         originalLocalRefs: composerState.originalLocalRefs,
@@ -373,4 +389,24 @@ export function useCleanupPublishedDraftMutation() {
       })
     },
   })
+}
+
+/**
+ * Delete a draft from the account it was moved away from. The draft is already
+ * saved under its new account, so a failure here leaves a stale copy rather
+ * than losing anything, and is not worth failing the save over.
+ */
+async function removeMovedDraft(
+  getAccountClients: ReturnType<typeof useGetAccountClients>,
+  accountDid: DidString,
+  draftId: string,
+) {
+  try {
+    const {appviewClient} = await getAccountClients(accountDid)
+    await appviewClient.call(app.bsky.draft.deleteDraft, {id: draftId})
+  } catch (e) {
+    logger.warn('Could not remove a moved draft from its previous account', {
+      safeMessage: e instanceof Error ? e.message : String(e),
+    })
+  }
 }

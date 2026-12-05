@@ -29,6 +29,7 @@ export function AccountList({
   onSelectOther,
   otherLabel,
   pendingDid,
+  selectedDid,
   accountLabel,
 }: {
   /** The accounts to list; every stored account when unset. */
@@ -38,6 +39,8 @@ export function AccountList({
   onSelectOther?: () => void
   otherLabel?: string
   pendingDid: string | null
+  /** The account to mark as chosen; the current one when unset. */
+  selectedDid?: string
   /** The accessibility label of an account's row, when not about signing in. */
   accountLabel?: (account: SessionAccount) => string
 }) {
@@ -69,6 +72,7 @@ export function AccountList({
             account={account}
             onSelect={onSelectAccount}
             isCurrentAccount={account.did === currentAccount?.did}
+            isSelected={account.did === (selectedDid ?? currentAccount?.did)}
             isPendingAccount={account.did === pendingDid}
             label={accountLabel?.(account)}
           />
@@ -122,6 +126,7 @@ function AccountItem({
   account,
   onSelect,
   isCurrentAccount,
+  isSelected,
   isPendingAccount,
   label,
 }: {
@@ -129,6 +134,7 @@ function AccountItem({
   account: SessionAccount
   onSelect: (account: SessionAccount) => void
   isCurrentAccount: boolean
+  isSelected: boolean
   isPendingAccount: boolean
   label?: string
 }) {
@@ -205,7 +211,7 @@ function AccountItem({
             )}
           </View>
 
-          {isCurrentAccount ? (
+          {isSelected ? (
             <View
               style={[
                 {

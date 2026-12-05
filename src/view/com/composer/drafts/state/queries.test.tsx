@@ -37,6 +37,7 @@ const savedView = {
 }
 const composerState = {} as ComposerState
 const ACCOUNT_DID = 'did:plc:alice'
+const OTHER_DID = 'did:plc:bob'
 
 function setup() {
   const queryClient = new QueryClient({
@@ -50,10 +51,17 @@ function setup() {
   const call = jest.fn((method: unknown) =>
     method === app.bsky.draft.getDrafts ? read() : write(),
   )
+  const otherCall = jest.fn((method: unknown) =>
+    Promise.resolve(
+      method === app.bsky.draft.getDrafts
+        ? {drafts: [{id: 'moved-draft', draft}]}
+        : {id: 'moved-draft'},
+    ),
+  )
   jest.mocked(useGetAccountClients).mockReturnValue(did =>
     Promise.resolve({
       did,
-      appviewClient: {call},
+      appviewClient: {call: did === OTHER_DID ? otherCall : call},
       chatClient: {},
       pdsClient: {},
     } as never),
@@ -69,7 +77,7 @@ function setup() {
     )
   }
   const hook = renderHook(() => useSaveDraftMutation(), {wrapper})
-  return {hook, read, write, call, invalidate, queryClient}
+  return {hook, read, write, call, otherCall, invalidate, queryClient}
 }
 
 beforeEach(() => jest.clearAllMocks())
@@ -169,4 +177,26 @@ it('does not poll when the write fails', async () => {
   })
   expect(read).not.toHaveBeenCalled()
   expect(invalidate).not.toHaveBeenCalled()
+})
+
+it('moves a draft saved for a different account than the one holding it', async () => {
+  const {hook, call, otherCall} = setup()
+  await act(async () => {
+    await expect(
+      hook.result.current.mutateAsync({
+        composerState,
+        existingDraftId: savedView.id,
+        existingDraftAccountDid: ACCOUNT_DID,
+        accountDid: OTHER_DID,
+      }),
+    ).resolves.toMatchObject({draftId: 'moved-draft', accountDid: OTHER_DID})
+  })
+  expect(otherCall).toHaveBeenCalledWith(app.bsky.draft.createDraft, {draft})
+  expect(call).toHaveBeenCalledWith(app.bsky.draft.deleteDraft, {
+    id: savedView.id,
+  })
+  expect(call).not.toHaveBeenCalledWith(
+    app.bsky.draft.updateDraft,
+    expect.anything(),
+  )
 })

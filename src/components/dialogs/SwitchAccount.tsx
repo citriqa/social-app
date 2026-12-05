@@ -72,12 +72,15 @@ export function AccountPickerDialog({
   control,
   title,
   accounts,
+  selectedDid,
   accountLabel,
   onSelectAccount,
 }: {
   control: Dialog.DialogControlProps
   title: string
   accounts: SessionAccount[]
+  /** The account the action would be taken as now, if it is listed. */
+  selectedDid?: string
   /** The accessibility label of an account's row, e.g. "Like as @alice". */
   accountLabel: (account: SessionAccount) => string
   /** Called once the dialog has closed. */
@@ -92,6 +95,7 @@ export function AccountPickerDialog({
 
           <AccountList
             accounts={accounts}
+            selectedDid={selectedDid}
             accountLabel={accountLabel}
             onSelectAccount={account =>
               control.close(() => onSelectAccount(account))

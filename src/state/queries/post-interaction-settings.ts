@@ -4,6 +4,7 @@ import {useMutation, useQueryClient} from '@tanstack/react-query'
 
 import {type Loadable, loadableFromQuery} from '#/lib/loadable'
 import {
+  accountPreferencesQueryOptions,
   createAccountPreferencesQueryKey,
   preferencesQueryKey,
   useAccountPreferencesQuery,
@@ -29,6 +30,29 @@ export function usePostInteractionSettingsQuery({
   return preferences.status === 'ready'
     ? {status: 'ready', value: preferences.value.postInteractionSettings}
     : preferences
+}
+
+/**
+ * Returns a function that loads a signed-in account's default post
+ * interaction settings, from cache when fresh.
+ */
+export function useFetchPostInteractionSettings() {
+  const qc = useQueryClient()
+  const {currentAccount} = useSession()
+  const getAccountClients = useGetAccountClients()
+  const {data: currentPreferences} = usePreferencesQuery()
+  return async (
+    accountDid: DidString,
+  ): Promise<app.bsky.actor.defs.PostInteractionSettingsPref> => {
+    if (accountDid === currentAccount?.did && currentPreferences) {
+      return currentPreferences.postInteractionSettings
+    }
+    // Also covers the current account while its preferences are loading.
+    const preferences = await qc.fetchQuery(
+      accountPreferencesQueryOptions(getAccountClients, accountDid),
+    )
+    return preferences.postInteractionSettings
+  }
 }
 
 export function usePostInteractionSettingsMutation({

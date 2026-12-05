@@ -216,6 +216,13 @@ export class ReplyDeletedError extends Error {
   }
 }
 
+/** The posting account may not reply to the post. */
+export class ReplyNotAllowedError extends Error {
+  constructor() {
+    super('The posting account cannot reply to this post')
+  }
+}
+
 async function resolveReply(appviewClient: Client, replyTo: string) {
   const data = await appviewClient.call(app.bsky.feed.getPosts, {
     uris: [replyTo as AtUriString],
@@ -223,6 +230,22 @@ async function resolveReply(appviewClient: Client, replyTo: string) {
   const parentPost = data.posts[0]
   if (!parentPost) {
     throw new ReplyDeletedError()
+  }
+  /*
+   * The composer checks whether a reply is allowed before it opens, but as
+   * the current account, which need not be the one posting. Replies the
+   * thread's rules don't allow, and replies across a block with the author,
+   * are left out of the thread, so publishing one would write a post nobody
+   * sees there.
+   */
+  const authorViewer = parentPost.author.viewer
+  if (
+    parentPost.viewer?.replyDisabled ||
+    authorViewer?.blocking ||
+    authorViewer?.blockedBy ||
+    authorViewer?.blockingByList
+  ) {
+    throw new ReplyNotAllowedError()
   }
 
   const parentRef = {

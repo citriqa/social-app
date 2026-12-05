@@ -5,7 +5,7 @@ import {getHostnameFromUrl} from '#/lib/strings/url-helpers'
 import {STALE} from '#/state/queries'
 import {useProfileQuery} from '#/state/queries/profile'
 import {useCheckEmailConfirmed} from '#/state/service-config'
-import {useSession} from '#/state/session'
+import {type SessionAccount, useSession} from '#/state/session'
 
 type EmailVerificationContext = {
   needsEmailVerification: boolean
@@ -26,21 +26,11 @@ export function Provider({children}: {children: React.ReactNode}) {
 
   const checkEmailConfirmed = useCheckEmailConfirmed()
 
-  // Date set for 11 AM PST on the 18th of November
-  const isNewEnough =
-    !!profile?.createdAt &&
-    Date.parse(profile.createdAt) >= Date.parse('2024-11-18T19:00:00.000Z')
-
-  const isSelfHost =
-    currentAccount &&
-    getHostnameFromUrl(currentAccount.service) !==
-      getHostnameFromUrl(BSKY_SERVICE)
-
-  const needsEmailVerification =
-    !isSelfHost &&
-    checkEmailConfirmed &&
-    !currentAccount?.emailConfirmed &&
-    isNewEnough
+  const needsEmailVerification = accountNeedsEmailVerification({
+    account: currentAccount,
+    accountCreatedAt: profile?.createdAt,
+    checkEmailConfirmed,
+  })
 
   const value = useMemo(
     () => ({needsEmailVerification}),
@@ -54,6 +44,47 @@ export function Provider({children}: {children: React.ReactNode}) {
   )
 }
 Provider.displayName = 'EmailVerificationProvider'
+
+/**
+ * Whether an account may have to verify its email before it can post, judged
+ * without its creation date. Accounts on other hosts are exempt, and so is
+ * every account where the service does not require it.
+ */
+export function mayNeedEmailVerification({
+  account,
+  checkEmailConfirmed,
+}: {
+  account: SessionAccount | undefined
+  /** Whether the service requires a confirmed email at all. */
+  checkEmailConfirmed: boolean
+}) {
+  const isSelfHost =
+    account &&
+    getHostnameFromUrl(account.service) !== getHostnameFromUrl(BSKY_SERVICE)
+  return !isSelfHost && checkEmailConfirmed && !account?.emailConfirmed
+}
+
+/**
+ * Whether an account has to verify its email before it can post: only those
+ * that {@link mayNeedEmailVerification} and were created since the
+ * requirement do.
+ */
+export function accountNeedsEmailVerification({
+  account,
+  accountCreatedAt,
+  checkEmailConfirmed,
+}: {
+  account: SessionAccount | undefined
+  /** From the account's profile; unknown counts as not new enough. */
+  accountCreatedAt: string | undefined
+  checkEmailConfirmed: boolean
+}) {
+  // Date set for 11 AM PST on the 18th of November
+  const isNewEnough =
+    !!accountCreatedAt &&
+    Date.parse(accountCreatedAt) >= Date.parse('2024-11-18T19:00:00.000Z')
+  return mayNeedEmailVerification({account, checkEmailConfirmed}) && isNewEnough
+}
 
 export function useEmail() {
   const ctx = useContext(EmailVerificationContext)
