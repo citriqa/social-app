@@ -24,11 +24,17 @@ export const BookmarkButton = memo(function BookmarkButton({
   big,
   logContext,
   hitSlop,
+  onLongPress,
+  longPressLabel,
 }: {
   post: Shadow<app.bsky.feed.defs.PostView>
   big?: boolean
   logContext: 'FeedItem' | 'PostThreadItem' | 'Post' | 'ImmersiveVideo'
   hitSlop?: Insets
+  /** Secondary action, e.g. saving as another signed-in account. */
+  onLongPress?: () => void
+  /** Names {@link onLongPress} for screen readers. */
+  longPressLabel?: string
 }): React.ReactNode {
   const t = useTheme()
   const {t: l} = useLingui()
@@ -47,6 +53,8 @@ export const BookmarkButton = memo(function BookmarkButton({
       activeColor={t.palette.primary_500}
       label={isBookmarked ? l`Remove from saved posts` : l`Add to saved posts`}
       onPress={() => requireAuth(toggleBookmark)}
+      onLongPress={onLongPress ? () => requireAuth(onLongPress) : undefined}
+      longPressLabel={longPressLabel}
       hitSlop={hitSlop}>
       <PostControlButtonIcon icon={isBookmarked ? BookmarkFilled : Bookmark} />
     </PostControlButton>

@@ -20,7 +20,15 @@ export interface RepostButtonProps {
   onQuote: () => void
   big?: boolean
   embeddingDisabled: boolean
+  /**
+   * Long-pressing opens the quote composer, or the menu when quoting is
+   * disabled, unless {@link onLongPress} replaces that.
+   */
   longPressToQuote?: boolean
+  /** Secondary action, e.g. reposting as another signed-in account. */
+  onLongPress?: () => void
+  /** Names {@link onLongPress} for screen readers. */
+  longPressLabel?: string
 }
 
 export function RepostButtonMenu({
@@ -31,6 +39,8 @@ export function RepostButtonMenu({
   big,
   embeddingDisabled,
   longPressToQuote = false,
+  onLongPress,
+  longPressLabel,
 }: RepostButtonProps): React.ReactNode {
   const t = useTheme()
   const {t: l} = useLingui()
@@ -50,17 +60,20 @@ export function RepostButtonMenu({
               label={props.accessibilityLabel}
               big={big}
               {...props}
+              longPressLabel={onLongPress ? longPressLabel : undefined}
               onLongPress={
-                longPressToQuote
-                  ? () =>
-                      requireAuth(() => {
-                        if (embeddingDisabled) {
-                          props.onPress()
-                        } else {
-                          onQuote()
-                        }
-                      })
-                  : undefined
+                onLongPress
+                  ? () => requireAuth(onLongPress)
+                  : longPressToQuote
+                    ? () =>
+                        requireAuth(() => {
+                          if (embeddingDisabled) {
+                            props.onPress()
+                          } else {
+                            onQuote()
+                          }
+                        })
+                    : undefined
               }>
               <PostControlButtonIcon icon={RepostIcon} />
               {typeof repostCount !== 'undefined' && repostCount > 0 && (

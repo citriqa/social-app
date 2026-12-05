@@ -6,7 +6,7 @@ import {
   PostNotFoundError,
   type ResolvedLink,
 } from '#/lib/api/resolve'
-import {isBlockedOrBlocking} from '#/lib/moderation/blocked-and-muted'
+import {isInteractionBlocked} from '#/lib/moderation/blocked-and-muted'
 import {resolveLinkQueryOptions} from '#/state/queries/resolve-link'
 import {type app} from '#/lexicons'
 
@@ -37,7 +37,7 @@ export function getReplyBlock(
   if (!parent) {
     return 'reply-not-visible'
   }
-  if (parent.viewer?.replyDisabled || isBlockedOrBlocking(parent.author)) {
+  if (parent.viewer?.replyDisabled || isInteractionBlocked(parent.author)) {
     return 'reply-not-allowed'
   }
   return undefined
@@ -54,7 +54,7 @@ export function getQuoteBlock(
   if (!quoted) {
     return 'quote-not-visible'
   }
-  if (quoted.viewer?.embeddingDisabled || isBlockedOrBlocking(quoted.author)) {
+  if (quoted.viewer?.embeddingDisabled || isInteractionBlocked(quoted.author)) {
     return 'quote-not-allowed'
   }
   return undefined

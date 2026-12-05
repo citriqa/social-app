@@ -24,23 +24,31 @@ import {useActorStatus} from '#/features/liveNow'
 import {type app} from '#/lexicons'
 
 export function AccountList({
+  accounts: accountsToList,
   onSelectAccount,
   onSelectOther,
   otherLabel,
   pendingDid,
+  accountLabel,
 }: {
+  /** The accounts to list; every stored account when unset. */
+  accounts?: SessionAccount[]
   onSelectAccount: (account: SessionAccount) => void
-  onSelectOther: () => void
+  /** Adds a row for signing in to an account that is not listed. */
+  onSelectOther?: () => void
   otherLabel?: string
   pendingDid: string | null
+  /** The accessibility label of an account's row, when not about signing in. */
+  accountLabel?: (account: SessionAccount) => string
 }) {
-  const {currentAccount, accounts} = useSession()
+  const {currentAccount, accounts: storedAccounts} = useSession()
+  const accounts = accountsToList ?? storedAccounts
   const t = useTheme()
   const {_} = useLingui()
   const {currentProfile, getOtherProfile} = useSignedInAccountProfiles()
 
   const onPressAddAccount = useCallback(() => {
-    onSelectOther()
+    onSelectOther?.()
   }, [onSelectOther])
 
   return (
@@ -52,7 +60,7 @@ export function AccountList({
         a.border,
         t.atoms.border_contrast_low,
       ]}>
-      {accounts.map(account => (
+      {accounts.map((account, index) => (
         <Fragment key={account.did}>
           <AccountItem
             profile={
@@ -64,43 +72,49 @@ export function AccountList({
             onSelect={onSelectAccount}
             isCurrentAccount={account.did === currentAccount?.did}
             isPendingAccount={account.did === pendingDid}
+            label={accountLabel?.(account)}
           />
-          <View style={[a.border_b, t.atoms.border_contrast_low]} />
+          {(onSelectOther || index < accounts.length - 1) && (
+            <View style={[a.border_b, t.atoms.border_contrast_low]} />
+          )}
         </Fragment>
       ))}
-      <Button
-        testID="chooseAddAccountBtn"
-        style={[a.flex_1]}
-        onPress={pendingDid ? undefined : onPressAddAccount}
-        label={_(msg`Sign in to account that is not listed`)}>
-        {({hovered, pressed}) => (
-          <View
-            style={[
-              a.flex_1,
-              a.flex_row,
-              a.align_center,
-              a.p_lg,
-              a.gap_sm,
-              (hovered || pressed) && t.atoms.bg_contrast_25,
-            ]}>
+      {onSelectOther && (
+        <Button
+          testID="chooseAddAccountBtn"
+          style={[a.flex_1]}
+          onPress={pendingDid ? undefined : onPressAddAccount}
+          label={_(msg`Sign in to account that is not listed`)}>
+          {({hovered, pressed}) => (
             <View
               style={[
-                t.atoms.bg_contrast_25,
-                a.rounded_full,
-                {width: 48, height: 48},
-                a.justify_center,
+                a.flex_1,
+                a.flex_row,
                 a.align_center,
-                (hovered || pressed) && t.atoms.bg_contrast_50,
+                a.p_lg,
+                a.gap_sm,
+                (hovered || pressed) && t.atoms.bg_contrast_25,
               ]}>
-              <PlusIcon style={[t.atoms.text_contrast_low]} size="md" />
+              <View
+                style={[
+                  t.atoms.bg_contrast_25,
+                  a.rounded_full,
+                  {width: 48, height: 48},
+                  a.justify_center,
+                  a.align_center,
+                  (hovered || pressed) && t.atoms.bg_contrast_50,
+                ]}>
+                <PlusIcon style={[t.atoms.text_contrast_low]} size="md" />
+              </View>
+              <Text
+                style={[a.flex_1, a.leading_tight, a.text_md, a.font_medium]}>
+                {otherLabel ?? <Trans>Other account</Trans>}
+              </Text>
+              <ChevronIcon size="md" style={[t.atoms.text_contrast_low]} />
             </View>
-            <Text style={[a.flex_1, a.leading_tight, a.text_md, a.font_medium]}>
-              {otherLabel ?? <Trans>Other account</Trans>}
-            </Text>
-            <ChevronIcon size="md" style={[t.atoms.text_contrast_low]} />
-          </View>
-        )}
-      </Button>
+          )}
+        </Button>
+      )}
     </View>
   )
 }
@@ -111,12 +125,14 @@ function AccountItem({
   onSelect,
   isCurrentAccount,
   isPendingAccount,
+  label,
 }: {
   profile?: app.bsky.actor.defs.ProfileViewDetailed
   account: SessionAccount
   onSelect: (account: SessionAccount) => void
   isCurrentAccount: boolean
   isPendingAccount: boolean
+  label?: string
 }) {
   const t = useTheme()
   const {_} = useLingui()
@@ -135,9 +151,10 @@ function AccountItem({
       style={[a.w_full]}
       onPress={onPress}
       label={
-        isCurrentAccount
+        label ??
+        (isCurrentAccount
           ? _(msg`Continue as ${account.handle} (currently signed in)`)
-          : _(msg`Sign in as ${account.handle}`)
+          : _(msg`Sign in as ${account.handle}`))
       }>
       {({hovered, pressed}) => (
         <View

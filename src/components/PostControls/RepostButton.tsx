@@ -38,6 +38,8 @@ function RepostButtonDialog({
   onQuote,
   big,
   embeddingDisabled,
+  onLongPress,
+  longPressLabel,
 }: RepostButtonProps): React.ReactNode {
   const t = useTheme()
   const {_} = useLingui()
@@ -47,9 +49,11 @@ function RepostButtonDialog({
 
   const onPress = () => requireAuth(() => dialogControl.open())
 
-  const onLongPress = () =>
+  const onLongPressButton = () =>
     requireAuth(() => {
-      if (embeddingDisabled) {
+      if (onLongPress) {
+        onLongPress()
+      } else if (embeddingDisabled) {
         dialogControl.open()
       } else {
         onQuote()
@@ -64,7 +68,8 @@ function RepostButtonDialog({
         activeColor={t.palette.positive_500}
         big={big}
         onPress={onPress}
-        onLongPress={onLongPress}
+        onLongPress={onLongPressButton}
+        longPressLabel={onLongPress ? longPressLabel : undefined}
         label={
           isReposted
             ? _(

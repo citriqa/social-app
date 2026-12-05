@@ -224,6 +224,7 @@ export function Item({
   onPress,
   style,
   destructive = false,
+  accessibilityHint = '',
   ...rest
 }: ItemProps) {
   const t = useTheme()
@@ -240,7 +241,7 @@ export function Item({
       <Pressable
         {...rest}
         className="radix-dropdown-item"
-        accessibilityHint=""
+        accessibilityHint={accessibilityHint}
         accessibilityLabel={label}
         onPress={e => {
           onPress(e)

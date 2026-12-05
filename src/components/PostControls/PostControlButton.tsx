@@ -1,5 +1,10 @@
 import {createContext, useContext, useMemo} from 'react'
-import {type GestureResponderEvent, type Insets, type View} from 'react-native'
+import {
+  type AccessibilityActionEvent,
+  type GestureResponderEvent,
+  type Insets,
+  type View,
+} from 'react-native'
 
 import {useHaptics} from '#/lib/haptics'
 import {atoms as a, useTheme} from '#/alf'
@@ -21,12 +26,18 @@ export function PostControlButton({
   ref,
   onPress,
   onLongPress,
+  longPressLabel,
   children,
   big,
   active,
   activeColor,
   ...props
 }: Omit<ButtonProps, 'hitSlop'> & {
+  /**
+   * Names what a long press does, for screen readers, which offer it as an
+   * action of the button.
+   */
+  longPressLabel?: string
   ref?: React.Ref<React.ComponentRef<typeof View>>
   active?: boolean
   big?: boolean
@@ -80,6 +91,16 @@ export function PostControlButton({
       ref={ref}
       onPress={handlePress}
       onLongPress={handleLongPress}
+      {...(handleLongPress && longPressLabel
+        ? {
+            accessibilityActions: [{name: 'longpress', label: longPressLabel}],
+            onAccessibilityAction: (event: AccessibilityActionEvent) => {
+              if (event.nativeEvent.actionName === 'longpress') {
+                onLongPress?.(event as unknown as GestureResponderEvent)
+              }
+            },
+          }
+        : {})}
       style={style}
       hoverStyle={t.atoms.bg_contrast_25}
       shape="round"

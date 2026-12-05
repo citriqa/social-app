@@ -110,7 +110,12 @@ export function isAccountSignedIn(account: SessionAccount) {
   return !!account.refreshJwt && !isJwtExpired(account.refreshJwt)
 }
 
-/** Signed-in accounts other than the current one. */
+/**
+ * Signed-in accounts other than the current one. Taken-down, deactivated and
+ * signup-queued accounts are included, so a picker can explain why they
+ * cannot act (see `getAccountStatusBlock` in `./account-status`) rather than
+ * leave them out unseen.
+ */
 export function getOtherSignedInAccounts(
   accounts: readonly SessionAccount[],
   currentDid: DidString | undefined,

@@ -63,3 +63,45 @@ export function SwitchAccountDialog({
     </Dialog.Outer>
   )
 }
+
+/**
+ * Pick one of the signed-in accounts to take a single action as, without
+ * switching the app to it. Laid out like {@link SwitchAccountDialog}.
+ */
+export function AccountPickerDialog({
+  control,
+  title,
+  accounts,
+  accountLabel,
+  onSelectAccount,
+}: {
+  control: Dialog.DialogControlProps
+  title: string
+  accounts: SessionAccount[]
+  /** The accessibility label of an account's row, e.g. "Like as @alice". */
+  accountLabel: (account: SessionAccount) => string
+  /** Called once the dialog has closed. */
+  onSelectAccount: (account: SessionAccount) => void
+}) {
+  return (
+    <Dialog.Outer control={control} nativeOptions={{preventExpansion: true}}>
+      <Dialog.Handle />
+      <Dialog.ScrollableInner label={title}>
+        <View style={[a.gap_lg]}>
+          <Text style={[a.text_2xl, a.font_semi_bold]}>{title}</Text>
+
+          <AccountList
+            accounts={accounts}
+            accountLabel={accountLabel}
+            onSelectAccount={account =>
+              control.close(() => onSelectAccount(account))
+            }
+            pendingDid={null}
+          />
+        </View>
+
+        <Dialog.Close />
+      </Dialog.ScrollableInner>
+    </Dialog.Outer>
+  )
+}

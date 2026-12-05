@@ -24,6 +24,7 @@ import {useFormatPostStatCount} from '#/components/PostControls/util'
 import * as Skele from '#/components/Skeleton'
 import * as Toast from '#/components/Toast'
 import {useAnalytics} from '#/analytics'
+import {useActAsOtherAccount} from '#/features/actAsOtherAccount'
 import {useFeedItemFeedback} from '#/features/feedFeedback'
 import {type app} from '#/lexicons'
 import {BookmarkButton} from './BookmarkButton'
@@ -84,6 +85,11 @@ let PostControls = ({
     feedDescriptor,
     logContext,
   )
+  const {
+    start: startActAsOtherAccount,
+    pickLabel: actAsOtherAccountLabel,
+    dialog: actAsOtherAccountDialog,
+  } = useActAsOtherAccount({post, logContext})
   const requireAuth = useRequireAuth()
   const {captureAction} = useProgressGuideControls()
   const isBlocked = Boolean(
@@ -238,6 +244,12 @@ let PostControls = ({
             onQuote={onQuote}
             big={big}
             embeddingDisabled={Boolean(post.viewer?.embeddingDisabled)}
+            onLongPress={
+              startActAsOtherAccount
+                ? () => startActAsOtherAccount('repost')
+                : undefined
+            }
+            longPressLabel={actAsOtherAccountLabel?.('repost')}
           />
         </View>
         <View style={[a.flex_1, a.align_start]}>
@@ -247,6 +259,12 @@ let PostControls = ({
             active={Boolean(post.viewer?.like)}
             activeColor={t.palette.pink}
             onPress={() => requireAuth(() => onPressToggleLike())}
+            onLongPress={
+              startActAsOtherAccount
+                ? () => requireAuth(() => startActAsOtherAccount('like'))
+                : undefined
+            }
+            longPressLabel={actAsOtherAccountLabel?.('like')}
             label={
               post.viewer?.like
                 ? l({
@@ -294,6 +312,12 @@ let PostControls = ({
           hitSlop={{
             right: secondaryControlSpacingStyles.gap / 2,
           }}
+          onLongPress={
+            startActAsOtherAccount
+              ? () => startActAsOtherAccount('bookmark')
+              : undefined
+          }
+          longPressLabel={actAsOtherAccountLabel?.('bookmark')}
         />
         <ShareMenuButton
           testID="postShareBtn"
@@ -327,6 +351,7 @@ let PostControls = ({
           forceGoogleTranslate={forceGoogleTranslate}
         />
       </View>
+      {actAsOtherAccountDialog}
     </View>
   )
 }

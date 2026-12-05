@@ -80,6 +80,7 @@ import {
   SpeakerVolumeFull_Stroke2_Corner0_Rounded as UnmuteIcon,
 } from '#/components/icons/Speaker'
 import {Trash_Stroke2_Corner0_Rounded as Trash} from '#/components/icons/Trash'
+import {UserCircle_Stroke2_Corner0_Rounded as UserCircleIcon} from '#/components/icons/UserCircle'
 import {Warning_Stroke2_Corner0_Rounded as Warning} from '#/components/icons/Warning'
 import {Loader} from '#/components/Loader'
 import * as Menu from '#/components/Menu'
@@ -92,6 +93,7 @@ import * as Prompt from '#/components/Prompt'
 import * as Toast from '#/components/Toast'
 import {useAnalytics} from '#/analytics'
 import {IS_INTERNAL} from '#/env'
+import {useActAsOtherAccount} from '#/features/actAsOtherAccount'
 import {
   EditPostIcon,
   EditPostMenuItemText,
@@ -161,6 +163,11 @@ let PostMenuItems = ({
   const hideReplyConfirmControl = useDialogControl()
   const {mutateAsync: toggleReplyVisibility} =
     useToggleReplyVisibilityMutation()
+  const {
+    openActions: openActAsOtherAccount,
+    pickLabel: actAsOtherAccountLabel,
+    dialog: actAsOtherAccountDialog,
+  } = useActAsOtherAccount({post, logContext})
 
   const postUri = post.uri
   const postCid = post.cid
@@ -521,6 +528,22 @@ let PostMenuItems = ({
           <PostMenuControlItems post={post} logContext={logContext} />
         )}
 
+        {hasSession && openActAsOtherAccount && actAsOtherAccountLabel && (
+          <>
+            <Menu.Group>
+              <Menu.Item
+                testID="postDropdownActAsOtherAccountBtn"
+                label={actAsOtherAccountLabel('any')}
+                accessibilityHint={l`Opens options to like, repost or save this post as another signed-in account`}
+                onPress={openActAsOtherAccount}>
+                <Menu.ItemText>{actAsOtherAccountLabel('any')}</Menu.ItemText>
+                <Menu.ItemIcon icon={UserCircleIcon} position="right" />
+              </Menu.Item>
+            </Menu.Group>
+            <Menu.Divider />
+          </>
+        )}
+
         {isAuthor && (
           <>
             <Menu.Group>
@@ -838,6 +861,7 @@ let PostMenuItems = ({
           </>
         )}
       </Menu.Outer>
+      {actAsOtherAccountDialog}
       <Prompt.Basic
         control={deletePromptControl}
         title={l`Delete this post?`}

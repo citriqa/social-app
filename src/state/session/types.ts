@@ -108,4 +108,10 @@ export type SessionApiContext = {
    * session's stop once another account becomes current.
    */
   getAccountClients: (did: DidString) => Promise<AccountClients>
+  /**
+   * The current account's DID as stored when called, not as last rendered,
+   * for code that outlives the render it started in, such as a toast's button
+   * that must only act while the account it was shown for is still current.
+   */
+  getCurrentAccountDid: () => DidString | undefined
 }

@@ -1,7 +1,9 @@
-import {render} from '@testing-library/react-native'
+import {fireEvent, render} from '@testing-library/react-native'
 
 import * as env from '#/env'
 import {RepostButton} from './RepostButton'
+
+const mockDialogOpen = jest.fn()
 
 jest.mock('#/env', () => ({__esModule: true, IS_IPAD: false}))
 jest.mock('#/lib/haptics', () => ({
@@ -24,14 +26,16 @@ jest.mock('#/components/Dialog', () => {
   return {
     Outer: () => <View testID="phone-repost-dialog" />,
     Handle: () => null,
-    useDialogControl: () => ({open: jest.fn(), close: jest.fn()}),
+    useDialogControl: () => ({open: mockDialogOpen, close: jest.fn()}),
   }
 })
 jest.mock('#/components/PostControls/PostControlButton', () => {
   const {View} = require('react-native')
 
   return {
-    PostControlButton: () => <View />,
+    PostControlButton: ({onLongPress}: {onLongPress?: () => void}) => (
+      <View testID="repostBtn" onLongPress={onLongPress} />
+    ),
     PostControlButtonIcon: () => null,
     PostControlButtonText: () => null,
   }
@@ -60,6 +64,7 @@ const props = {
 
 afterEach(() => {
   jest.restoreAllMocks()
+  jest.clearAllMocks()
 })
 
 describe('native repost button selection', () => {
@@ -79,5 +84,39 @@ describe('native repost button selection', () => {
 
     expect(screen.getByTestId('phone-repost-dialog')).toBeTruthy()
     expect(screen.queryByTestId('ipad-repost-menu')).toBeNull()
+  })
+})
+
+describe('native repost button long press', () => {
+  beforeEach(() => {
+    jest.replaceProperty(env, 'IS_IPAD', false)
+  })
+
+  it('opens the quote composer', () => {
+    const screen = render(<RepostButton {...props} />)
+
+    fireEvent(screen.getByTestId('repostBtn'), 'longPress')
+
+    expect(props.onQuote).toHaveBeenCalledTimes(1)
+    expect(mockDialogOpen).not.toHaveBeenCalled()
+  })
+
+  it('opens the repost dialog when quoting is disabled', () => {
+    const screen = render(<RepostButton {...props} embeddingDisabled />)
+
+    fireEvent(screen.getByTestId('repostBtn'), 'longPress')
+
+    expect(mockDialogOpen).toHaveBeenCalledTimes(1)
+    expect(props.onQuote).not.toHaveBeenCalled()
+  })
+
+  it('runs a given long-press action instead', () => {
+    const onLongPress = jest.fn()
+    const screen = render(<RepostButton {...props} onLongPress={onLongPress} />)
+
+    fireEvent(screen.getByTestId('repostBtn'), 'longPress')
+
+    expect(onLongPress).toHaveBeenCalledTimes(1)
+    expect(props.onQuote).not.toHaveBeenCalled()
   })
 })

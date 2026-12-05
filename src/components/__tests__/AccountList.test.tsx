@@ -64,7 +64,14 @@ const bob = {
   service: 'https://pds.test',
 }
 
-function setup({signedIn}: {signedIn: boolean}) {
+function setup({
+  signedIn,
+  picker,
+}: {
+  signedIn: boolean
+  /** Rendered as the act-as pickers do, for a subset of the accounts. */
+  picker?: {accounts: (typeof alice)[]}
+}) {
   const queryClient = new QueryClient({
     defaultOptions: {queries: {gcTime: Infinity, retry: false}},
   })
@@ -102,11 +109,20 @@ function setup({signedIn}: {signedIn: boolean}) {
     </I18nProvider>
   )
   render(
-    <AccountList
-      onSelectAccount={jest.fn()}
-      onSelectOther={jest.fn()}
-      pendingDid={null}
-    />,
+    picker ? (
+      <AccountList
+        accounts={picker.accounts as never}
+        accountLabel={account => `Like as ${account.handle}`}
+        onSelectAccount={jest.fn()}
+        pendingDid={null}
+      />
+    ) : (
+      <AccountList
+        onSelectAccount={jest.fn()}
+        onSelectOther={jest.fn()}
+        pendingDid={null}
+      />
+    ),
     {wrapper},
   )
   return {queryClient, appviewClient, publicClient}
@@ -133,6 +149,25 @@ describe('AccountList', () => {
     // public views must stay out of the signed-in profile caches
     expect(queryClient.getQueriesData({queryKey: ['profiles']})).toEqual([])
     expect(queryClient.getQueryData(['profile', bob.did])).toBeUndefined()
+  })
+
+  it('loads the profiles of an account picker without the current account session', async () => {
+    const {appviewClient, publicClient} = setup({
+      signedIn: true,
+      picker: {accounts: [bob]},
+    })
+
+    expect(await screen.findByText('Bob')).toBeTruthy()
+    expect(publicClient.call).toHaveBeenCalledTimes(1)
+    expect(publicClient.call).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({actors: [bob.did]}),
+    )
+    // Only the current account's own profile is read through its session.
+    expect(appviewClient.call).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({actor: bob.did}),
+    )
   })
 
   it('loads profiles when logged out', async () => {

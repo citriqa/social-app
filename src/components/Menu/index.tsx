@@ -146,6 +146,7 @@ export function Item({
   style,
   onPress,
   destructive = false,
+  accessibilityHint = '',
   ...rest
 }: ItemProps) {
   const t = useTheme()
@@ -160,7 +161,7 @@ export function Item({
   return (
     <Pressable
       {...rest}
-      accessibilityHint=""
+      accessibilityHint={accessibilityHint}
       accessibilityLabel={label}
       onFocus={onFocus}
       onBlur={onBlur}

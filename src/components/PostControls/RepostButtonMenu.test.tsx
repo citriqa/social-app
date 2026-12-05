@@ -193,4 +193,41 @@ describe('RepostButtonMenu', () => {
     expect(onQuote).toHaveBeenCalledTimes(1)
     expect(mockMenuOpen).not.toHaveBeenCalled()
   })
+
+  it('runs a given long-press action instead of quoting', () => {
+    const onLongPress = jest.fn()
+    const onQuote = jest.fn()
+    const screen = render(
+      <RepostButtonMenu
+        isReposted={false}
+        onRepost={jest.fn()}
+        onQuote={onQuote}
+        embeddingDisabled={false}
+        longPressToQuote
+        onLongPress={onLongPress}
+      />,
+    )
+
+    fireEvent(screen.getByTestId('repostBtn'), 'longPress')
+
+    expect(onLongPress).toHaveBeenCalledTimes(1)
+    expect(onQuote).not.toHaveBeenCalled()
+    expect(mockMenuOpen).not.toHaveBeenCalled()
+  })
+
+  it('does not quote on long press without long press-to-quote', () => {
+    const onQuote = jest.fn()
+    const screen = render(
+      <RepostButtonMenu
+        isReposted={false}
+        onRepost={jest.fn()}
+        onQuote={onQuote}
+        embeddingDisabled={false}
+      />,
+    )
+
+    fireEvent(screen.getByTestId('repostBtn'), 'longPress')
+
+    expect(onQuote).not.toHaveBeenCalled()
+  })
 })

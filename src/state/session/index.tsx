@@ -105,6 +105,7 @@ const ApiContext = createContext<SessionApiContext>({
   refreshSession: () => Promise.resolve(undefined),
   getAccountClients: did =>
     Promise.reject(new SecondaryAccountSignedOutError(did)),
+  getCurrentAccountDid: () => undefined,
 })
 ApiContext.displayName = 'SessionApiContext'
 
@@ -1024,6 +1025,13 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
     [store, secondaryPool],
   )
 
+  const getCurrentAccountDid = useCallback<
+    SessionApiContext['getCurrentAccountDid']
+  >(
+    () => store.getState().currentBundleState.did as DidString | undefined,
+    [store],
+  )
+
   const removeAccount = useCallback<SessionApiContext['removeAccount']>(
     account => {
       addSessionDebugLog({
@@ -1159,6 +1167,7 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
       partialRefreshSession,
       refreshSession,
       getAccountClients,
+      getCurrentAccountDid,
     }),
     [
       createAccount,
@@ -1170,6 +1179,7 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
       partialRefreshSession,
       refreshSession,
       getAccountClients,
+      getCurrentAccountDid,
     ],
   )
 
@@ -1328,6 +1338,11 @@ export function useOtherSignedInAccounts(): SessionAccount[] {
  * not. Use it wherever code may act as an account other than the current one,
  * so the account is always named. See `SessionApiContext.getAccountClients`.
  */
+/** See `SessionApiContext.getCurrentAccountDid`. */
+export function useGetCurrentAccountDid(): () => DidString | undefined {
+  return useContext(ApiContext).getCurrentAccountDid
+}
+
 export function useGetAccountClients(): (
   did: DidString,
 ) => Promise<AccountClients> {

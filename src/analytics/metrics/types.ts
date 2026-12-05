@@ -583,6 +583,27 @@ export type Events = {
     feedDescriptor?: string
     position?: number
   }
+  /**
+   * Fires when a long press on like, repost or save opens the picker of
+   * signed-in accounts to act as. Like every metric, it is sent with the
+   * current account's session, not the account picked, so neither act-as
+   * metric names the post, its author or the feed: joined with the picked
+   * account's like, repost or save, that would link the two accounts.
+   */
+  'post:actAsAccount:open': {
+    kind: 'like' | 'repost' | 'bookmark'
+    logContext: 'FeedItem' | 'PostThreadItem' | 'Post' | 'ImmersiveVideo'
+  }
+  /**
+   * Fires when a like, repost or save was added (`active`) or removed as
+   * another signed-in account. Kept apart from `post:like`, `post:repost` and
+   * `post:bookmark`, which describe the current account's own interactions.
+   */
+  'post:actAsAccount:toggle': {
+    kind: 'like' | 'repost' | 'bookmark'
+    active: boolean
+    logContext: 'FeedItem' | 'PostThreadItem' | 'Post' | 'ImmersiveVideo'
+  }
   'post:clickReply': {
     uri: string
     authorDid: string

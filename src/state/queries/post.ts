@@ -1,43 +1,163 @@
 import {useCallback} from 'react'
 import {type Client} from '@atproto/lex'
-import {AtUri, type AtUriString, type HandleString} from '@atproto/syntax'
+import {
+  AtUri,
+  type AtUriString,
+  type DidString,
+  type HandleString,
+} from '@atproto/syntax'
 import {deleteLike, deletePost, deleteRepost, like, repost} from '@bsky/sdk'
 import {
   type QueryClient,
+  type QueryKey,
+  queryOptions,
+  skipToken,
   useMutation,
   useQuery,
   useQueryClient,
+  type UseQueryOptions,
 } from '@tanstack/react-query'
 
 import {useToggleMutationQueue} from '#/lib/hooks/useToggleMutationQueue'
 import {updatePostShadow} from '#/state/cache/post-shadow'
 import {type Shadow} from '#/state/cache/types'
-import {useAppviewClient, usePdsClient, useSession} from '#/state/session'
+import {
+  type SessionAccount,
+  useAppviewClient,
+  useGetAccountClients,
+  usePdsClient,
+  useSession,
+} from '#/state/session'
+import {useOtherAccountDid} from '#/state/session/useOtherAccountDid'
 import * as userActionHistory from '#/state/userActionHistory'
 import {useAnalytics} from '#/analytics'
 import {type Metrics, toClout} from '#/analytics/metrics'
 import {app, com} from '#/lexicons'
 import {useIsThreadMuted, useSetThreadMute} from '../cache/thread-mutes'
 import {findProfileQueryData} from './profile'
+import {type GetAccountClients} from './read-as-account'
+import {createQueryKey} from './util'
+import {
+  interactionKey,
+  type InteractionState,
+  readInteractionAsAccount,
+  recordWrittenInteraction,
+} from './written-interactions'
 
 const RQKEY_ROOT = 'post'
 export const RQKEY = (postUri: string) => [RQKEY_ROOT, postUri]
 
-export function usePostQuery(uri: string | undefined) {
+/** Thrown when the account read as cannot see a post, or it does not exist. */
+export class PostNotFoundError extends Error {
+  name = 'PostNotFoundError'
+  constructor() {
+    super('No data')
+  }
+}
+
+/** A post as a signed-in account sees it. */
+export function usePostQuery(
+  uri: string | undefined,
+  {
+    accountDid,
+  }: {
+    /**
+     * The account to read as; the current one when undefined. See
+     * `getOtherAccountDid`.
+     */
+    accountDid?: DidString
+  } = {},
+) {
+  const otherAccountDid = useOtherAccountDid(accountDid)
   const client = useAppviewClient()
-  return useQuery<app.bsky.feed.defs.PostView>({
-    queryKey: RQKEY(uri || ''),
-    queryFn: async () => {
-      if (!uri) throw new Error('[unreachable] No URI provided')
+  const getAccountClients = useGetAccountClients()
+  const options: UseQueryOptions<
+    app.bsky.feed.defs.PostView,
+    Error,
+    app.bsky.feed.defs.PostView,
+    QueryKey
+  > = otherAccountDid
+    ? accountPostQueryOptions({
+        uri,
+        accountDid: otherAccountDid,
+        getAccountClients,
+      })
+    : {
+        queryKey: RQKEY(uri || ''),
+        queryFn: async () => {
+          if (!uri) throw new Error('[unreachable] No URI provided')
 
-      const post = await fetchPost(client, uri)
-      if (post) {
-        return post
+          const post = await fetchPost(client, uri)
+          if (post) {
+            return post
+          }
+
+          throw new PostNotFoundError()
+        },
+        enabled: !!uri,
       }
+  return useQuery(options)
+}
 
-      throw new Error('No data')
-    },
-    enabled: !!uri,
+const accountPostQueryKeyRoot = 'accountPost'
+
+/**
+ * Query options for a post as a signed-in account other than the current one
+ * sees it, read through its own session (see `getOtherAccountDid`): its
+ * labels, and the account's own viewer state towards the post and its author.
+ */
+function accountPostQueryOptions({
+  uri,
+  accountDid,
+  getAccountClients,
+}: {
+  uri: string | undefined
+  accountDid: DidString
+  getAccountClients: GetAccountClients
+}) {
+  return queryOptions<
+    app.bsky.feed.defs.PostView,
+    Error,
+    app.bsky.feed.defs.PostView,
+    QueryKey
+  >({
+    queryKey: createQueryKey(accountPostQueryKeyRoot, {
+      uri: uri ?? '',
+      viewer: accountDid,
+    }),
+    queryFn: uri
+      ? async () => {
+          const {appviewClient} = await getAccountClients(accountDid)
+          const post = await fetchPost(appviewClient, uri)
+          if (post) {
+            return post
+          }
+          throw new PostNotFoundError()
+        }
+      : skipToken,
+  })
+}
+
+/**
+ * The post as a signed-in account other than the current one sees it, read
+ * afresh rather than from the cache, for deciding what the account may do with
+ * it: a block or setting may have changed since it was cached. Rejects with
+ * {@link PostNotFoundError} when the account cannot see the post.
+ */
+export function fetchAccountPost({
+  queryClient,
+  getAccountClients,
+  uri,
+  accountDid,
+}: {
+  queryClient: QueryClient
+  getAccountClients: GetAccountClients
+  uri: string
+  accountDid: DidString
+}): Promise<app.bsky.feed.defs.PostView> {
+  return queryClient.fetchQuery({
+    ...accountPostQueryOptions({uri, accountDid, getAccountClients}),
+    staleTime: 0,
   })
 }
 
@@ -354,6 +474,175 @@ function usePostUnrepostMutation(
         feedDescriptor,
       })
       return pdsClient.call(deleteRepost, repostUri as AtUriString)
+    },
+  })
+}
+
+/** The interactions that can be toggled as another signed-in account. */
+export type PostInteractionAsAccountKind = 'like' | 'repost' | 'bookmark'
+
+/**
+ * Why an account other than the current one may not interact with a post, as
+ * it sees the post:
+ *
+ * - `not-visible`: it cannot see the post.
+ * - `blocked`: a block stands between it and the author, which keeps the
+ *   current account from liking, reposting or quoting too.
+ */
+export type PostAsAccountBlock = 'not-visible' | 'blocked'
+
+/**
+ * Thrown when an account may not toggle an interaction on a post, for the
+ * reason {@link PostAsAccountBlock} gives.
+ */
+export class PostInteractionAsAccountBlockedError extends Error {
+  constructor(readonly block: PostAsAccountBlock) {
+    super(`The account cannot interact with this post: ${block}`)
+    this.name = 'PostInteractionAsAccountBlockedError'
+  }
+}
+
+/** Toggles of one interaction run one at a time, each seeing the last's write. */
+const interactionQueues = new Map<string, Promise<unknown>>()
+
+function enqueueInteraction<T>(key: string, task: () => Promise<T>) {
+  const previous = interactionQueues.get(key) ?? Promise.resolve()
+  const next = previous.catch(() => {}).then(task)
+  interactionQueues.set(key, next)
+  void next
+    .catch(() => {})
+    .finally(() => {
+      if (interactionQueues.get(key) === next) {
+        interactionQueues.delete(key)
+      }
+    })
+  return next
+}
+
+/**
+ * Toggle a like, repost or bookmark on a post as another signed-in account,
+ * without switching to it. Mirrors the current account's like, repost and
+ * bookmark mutations, with two differences:
+ *
+ * - The current account's viewer state says nothing about the other
+ *   account's, so that account's own view of the post decides whether this
+ *   adds or removes the interaction. The current account's caches are left
+ *   untouched: its own viewer state does not change, and counts catch up on
+ *   the next fetch.
+ * - No `via` is recorded. It credits the repost the current account saw the
+ *   post through, which the acting account did not.
+ *
+ * Toggles of one interaction run one at a time, each seeing the last one's
+ * write; `useToggleMutationQueue`, which the current account's toggles use,
+ * queues per component and is told which way to toggle, while here the way is
+ * only known once the account's view is read, and the same post may be
+ * toggled from more than one component.
+ */
+export function usePostInteractionAsAccountMutation() {
+  const getAccountClients = useGetAccountClients()
+  return useMutation<
+    InteractionState & {
+      /**
+       * False when `only` found the account already as it would leave it, so
+       * nothing was written.
+       */
+      changed: boolean
+    },
+    Error,
+    {
+      account: SessionAccount
+      kind: PostInteractionAsAccountKind
+      post: Pick<app.bsky.feed.defs.PostView, 'uri' | 'cid'>
+      /**
+       * The post as the account sees it, read for this action (see
+       * `fetchAccountPost`).
+       */
+      accountPost: app.bsky.feed.defs.PostView
+      /**
+       * Why the account may not add the interaction, if it may not. It may
+       * still undo one it has: removing an interaction is never refused.
+       */
+      addBlock?: PostAsAccountBlock
+      /**
+       * Only add, or only remove, the interaction, leaving it be if the
+       * account already has it, or doesn't, rather than toggling it.
+       */
+      only?: 'add' | 'remove'
+    }
+  >({
+    mutationFn: ({account, kind, post, accountPost, addBlock, only}) => {
+      const key = interactionKey(account.did, kind, post.uri)
+      return enqueueInteraction(key, async () => {
+        const viewer = accountPost.viewer
+        if (!viewer) {
+          throw new PostInteractionAsAccountBlockedError('not-visible')
+        }
+        const {appviewClient, pdsClient} = await getAccountClients(account.did)
+        const subject = {uri: post.uri, cid: post.cid}
+
+        const current = readInteractionAsAccount({
+          accountDid: account.did,
+          kind,
+          postUri: post.uri,
+          viewer,
+        })
+        if (
+          (only === 'add' && current.active) ||
+          (only === 'remove' && !current.active)
+        ) {
+          return {...current, changed: false}
+        }
+        if (!current.active && addBlock) {
+          throw new PostInteractionAsAccountBlockedError(addBlock)
+        }
+
+        let next: InteractionState
+        switch (kind) {
+          case 'like':
+            if (current.active && current.record) {
+              await pdsClient.call(deleteLike, current.record)
+              next = {active: false}
+            } else {
+              const {uri} = await pdsClient.call(like, subject)
+              next = {active: true, record: uri}
+            }
+            break
+          case 'repost':
+            if (current.active && current.record) {
+              await pdsClient.call(deleteRepost, current.record)
+              next = {active: false}
+            } else {
+              const {uri} = await pdsClient.call(repost, subject)
+              next = {active: true, record: uri}
+            }
+            break
+          case 'bookmark':
+            if (current.active) {
+              await appviewClient.call(app.bsky.bookmark.deleteBookmark, {
+                uri: post.uri,
+              })
+              next = {active: false}
+            } else {
+              await appviewClient.call(
+                app.bsky.bookmark.createBookmark,
+                subject,
+              )
+              next = {active: true}
+            }
+            break
+          default:
+            kind satisfies never
+            throw new Error(`Unknown interaction: ${String(kind)}`)
+        }
+        recordWrittenInteraction({
+          accountDid: account.did,
+          kind,
+          postUri: post.uri,
+          viewer,
+          state: next,
+        })
+        return {...next, changed: true}
+      })
     },
   })
 }
