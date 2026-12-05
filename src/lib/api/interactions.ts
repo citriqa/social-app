@@ -2,9 +2,9 @@ import {type QueryClient} from '@tanstack/react-query'
 
 import {
   EmbeddingDisabledError,
-  type LinkResolvers,
   PostNotFoundError,
   type ResolvedLink,
+  resolvesSameForEveryAccount,
 } from '#/lib/api/resolve'
 import {isInteractionBlocked} from '#/lib/moderation/blocked-and-muted'
 import {resolveLinkQueryOptions} from '#/state/queries/resolve-link'
@@ -84,12 +84,13 @@ export function getQuoteLink(embed: {
  * to (see {@link getQuoteBlock}), read afresh through the resolve-link query,
  * so a block or quote setting made since the link was last resolved is not
  * missed. Otherwise, what the link resolves to, which links to anything but a
- * post quote nothing that could be refused. Rejects if the link can't be
+ * post quote nothing that could be refused; a plain web page, which never
+ * resolves to a post, is not resolved at all. Rejects if the link can't be
  * resolved for any other reason.
  */
 export async function getQuoteBlockForLink(
   queryClient: QueryClient,
-  {url, clients}: {url: string; clients: LinkResolvers},
+  options: Parameters<typeof resolveLinkQueryOptions>[0],
 ): Promise<
   | {
       block: Extract<InteractionBlock, `quote-${string}`>
@@ -98,10 +99,13 @@ export async function getQuoteBlockForLink(
     }
   | {block?: undefined; resolved?: ResolvedLink}
 > {
+  if (resolvesSameForEveryAccount(options.url)) {
+    return {}
+  }
   let resolved: ResolvedLink
   try {
     resolved = await queryClient.fetchQuery({
-      ...resolveLinkQueryOptions(clients, url),
+      ...resolveLinkQueryOptions(options),
       staleTime: 0,
     })
   } catch (e) {

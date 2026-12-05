@@ -381,10 +381,10 @@ export const ComposePost = ({
     initQuoteUri && !initQuote ? thread.posts[0].embed.quote?.uri : undefined,
   )
   const {data: uncheckedQuote, error: uncheckedQuoteError} = useQuery({
-    ...resolveLinkQueryOptions(
-      {appviewClient: client, chatClient},
-      uncheckedQuoteUri ?? '',
-    ),
+    ...resolveLinkQueryOptions({
+      url: uncheckedQuoteUri ?? '',
+      clients: {appviewClient: client, chatClient},
+    }),
     enabled: !!uncheckedQuoteUri,
   })
   useEffect(() => {
@@ -1029,7 +1029,10 @@ export const ComposePost = ({
     .map(post => post.embed.link!.uri)
   const linkQueries = useQueries({
     queries: linkUris.map(uri => ({
-      ...resolveLinkQueryOptions({appviewClient: client, chatClient}, uri),
+      ...resolveLinkQueryOptions({
+        url: uri,
+        clients: {appviewClient: client, chatClient},
+      }),
       enabled: false,
     })),
   })

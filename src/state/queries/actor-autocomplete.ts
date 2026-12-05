@@ -1,11 +1,15 @@
 import {useCallback} from 'react'
+import {type DidString} from '@atproto/syntax'
 import {moderateProfile, type ModerationOpts} from '@bsky/sdk/moderation'
 import {keepPreviousData, useQuery, useQueryClient} from '@tanstack/react-query'
 
+import {useNonReactiveCallback} from '#/lib/hooks/useNonReactiveCallback'
 import {isJustAMute, moduiContainsHideableOffense} from '#/lib/moderation'
 import {logger} from '#/logger'
 import {STALE} from '#/state/queries'
-import {useAppviewClient} from '#/state/session'
+import {createViewerQueryKey, getQueryViewer} from '#/state/queries/util'
+import {useAppviewClient, useGetAccountClients} from '#/state/session'
+import {useOtherAccountDid} from '#/state/session/useOtherAccountDid'
 import {app} from '#/lexicons'
 import {useModerationOpts} from '../preferences/moderation-opts'
 import {DEFAULT_LOGGED_OUT_PREFERENCES} from './preferences'
@@ -18,13 +22,59 @@ const DEFAULT_MOD_OPTS = {
 const RQKEY_ROOT = 'actor-autocomplete'
 export const RQKEY = (prefix: string) => [RQKEY_ROOT, prefix]
 
+// Results carry the reader's relationship to each account found.
+const accountActorAutocompleteQueryKeyRoot = 'account-actor-autocomplete'
+
+/**
+ * Searches as a signed-in account (see `getOtherAccountDid`). Results are
+ * moderated with `useModerationOpts()`.
+ */
+function useSearchActorsTypeahead(accountDid: DidString | undefined) {
+  const otherAccountDid = useOtherAccountDid(accountDid)
+  const client = useAppviewClient()
+  const getAccountClients = useGetAccountClients()
+  if (otherAccountDid) {
+    return {
+      otherAccountDid,
+      queryKey: (prefix: string) =>
+        createViewerQueryKey(accountActorAutocompleteQueryKeyRoot, {
+          prefix,
+          viewer: otherAccountDid,
+        }),
+      search: async (q: string, limit: number) => {
+        const {appviewClient} = await getAccountClients(otherAccountDid)
+        return appviewClient.call(app.bsky.actor.searchActorsTypeahead, {
+          q,
+          limit,
+        })
+      },
+    }
+  }
+  return {
+    otherAccountDid,
+    queryKey: RQKEY,
+    search: (q: string, limit: number) =>
+      client.call(app.bsky.actor.searchActorsTypeahead, {q, limit}),
+  }
+}
+
 export function useActorAutocompleteQuery(
   prefix: string,
   maintainData?: boolean,
   limit?: number,
+  {
+    accountDid,
+  }: {
+    /**
+     * The account to search as; the current one when undefined. See
+     * `getOtherAccountDid`.
+     */
+    accountDid?: DidString
+  } = {},
 ) {
   const moderationOpts = useModerationOpts()
-  const client = useAppviewClient()
+  const {otherAccountDid, queryKey, search} =
+    useSearchActorsTypeahead(accountDid)
 
   prefix = prefix.toLowerCase().trim()
   if (prefix.endsWith('.')) {
@@ -34,14 +84,9 @@ export function useActorAutocompleteQuery(
 
   return useQuery<app.bsky.actor.defs.ProfileViewBasic[]>({
     staleTime: STALE.MINUTES.ONE,
-    queryKey: RQKEY(prefix || ''),
+    queryKey: queryKey(prefix || ''),
     async queryFn() {
-      const data = prefix
-        ? await client.call(app.bsky.actor.searchActorsTypeahead, {
-            q: prefix,
-            limit: limit || 8,
-          })
-        : undefined
+      const data = prefix ? await search(prefix, limit || 8) : undefined
       return data?.actors || []
     },
     select: useCallback(
@@ -54,30 +99,58 @@ export function useActorAutocompleteQuery(
       },
       [prefix, moderationOpts],
     ),
-    placeholderData: maintainData ? keepPreviousData : undefined,
+    /*
+     * The previous results stay up while the next search loads, but only for
+     * the same reader: another account's carry its viewer state and labels.
+     */
+    placeholderData: maintainData
+      ? (previousData, previousQuery) =>
+          previousQuery &&
+          getQueryViewer(previousQuery.queryKey) === otherAccountDid
+            ? keepPreviousData(previousData)
+            : undefined
+      : undefined,
   })
 }
 
 export type ActorAutocompleteFn = ReturnType<typeof useActorAutocompleteFn>
-export function useActorAutocompleteFn() {
+/**
+ * Returns a function searching for accounts to mention. Its identity never
+ * changes, and each call searches as the account and moderates with the
+ * settings of the latest render: the web composer's editor keeps the function
+ * it was created with for its whole life.
+ */
+export function useActorAutocompleteFn({
+  accountDid,
+}: {
+  /**
+   * The account to search as; the current one when undefined. See
+   * `getOtherAccountDid`.
+   */
+  accountDid?: DidString
+} = {}) {
   const queryClient = useQueryClient()
   const moderationOpts = useModerationOpts()
-  const client = useAppviewClient()
+  const {otherAccountDid, queryKey, search} =
+    useSearchActorsTypeahead(accountDid)
 
-  return useCallback(
-    async ({query: rawQuery, limit = 8}: {query: string; limit?: number}) => {
+  const getLatestOtherAccountDid = useNonReactiveCallback(() => otherAccountDid)
+  const autocomplete = useNonReactiveCallback(
+    async ({
+      query: rawQuery,
+      limit = 8,
+    }: {
+      query: string
+      limit?: number
+    }): Promise<app.bsky.actor.defs.ProfileViewBasic[]> => {
       const query = rawQuery.toLowerCase()
       let res
       if (query) {
         try {
           res = await queryClient.fetchQuery({
             staleTime: STALE.MINUTES.ONE,
-            queryKey: RQKEY(query || ''),
-            queryFn: () =>
-              client.call(app.bsky.actor.searchActorsTypeahead, {
-                q: query,
-                limit,
-              }),
+            queryKey: queryKey(query || ''),
+            queryFn: () => search(query, limit),
           })
         } catch (e) {
           logger.error('useActorSearch: searchActorsTypeahead failed', {
@@ -86,14 +159,22 @@ export function useActorAutocompleteFn() {
         }
       }
 
+      /*
+       * The reader changed while searching: these results are read as the
+       * previous one, so search again as the new one.
+       */
+      if (getLatestOtherAccountDid() !== otherAccountDid) {
+        return autocomplete({query: rawQuery, limit})
+      }
+
       return computeSuggestions({
         q: query,
         searched: res?.actors,
         moderationOpts: moderationOpts || DEFAULT_MOD_OPTS,
       })
     },
-    [queryClient, moderationOpts, client],
   )
+  return autocomplete
 }
 
 function computeSuggestions({

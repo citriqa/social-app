@@ -7,7 +7,7 @@ import {
   type PostInteractionAsAccountKind,
   PostNotFoundError,
 } from '#/state/queries/post'
-import {createQueryKey} from '#/state/queries/util'
+import {createViewerQueryKey} from '#/state/queries/util'
 import {readInteractionAsAccount} from '#/state/queries/written-interactions'
 import {type SessionAccount, useGetAccountClients} from '#/state/session'
 import {atoms as a} from '#/alf'
@@ -108,7 +108,7 @@ function ActionsDialogInner({
     isFetching,
     refetch,
   } = useQuery({
-    queryKey: createQueryKey('actAsOtherAccountRead', {
+    queryKey: createViewerQueryKey('actAsOtherAccountRead', {
       uri: postUri,
       viewer: account.did,
     }),

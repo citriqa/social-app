@@ -16,6 +16,7 @@ import {useNotificationsRegistration} from '#/lib/notifications/notifications'
 import {isStateAtTabRoot} from '#/lib/routes/helpers'
 import {useDialogFullyExpandedCountContext} from '#/state/dialogs'
 import {useSession} from '#/state/session'
+import {getAccountStatusBlock} from '#/state/session/account-status'
 import {
   useIsDrawerOpen,
   useIsDrawerSwipeDisabled,
@@ -46,6 +47,7 @@ import {useAgeAssurance} from '#/ageAssurance'
 import {DataUnavailableScreen} from '#/ageAssurance/components/DataUnavailableScreen'
 import {NoAccessScreen} from '#/ageAssurance/components/NoAccessScreen'
 import {RedirectOverlay} from '#/ageAssurance/components/RedirectOverlay'
+import {getAgeAssuranceBlock} from '#/ageAssurance/types'
 import {PassiveAnalytics} from '#/analytics/PassiveAnalytics'
 import {IS_ANDROID, IS_IOS, IS_LIQUID_GLASS} from '#/env'
 import {RoutesContainer, TabsNavigator} from '#/Navigation'
@@ -233,6 +235,10 @@ export function Shell() {
   const t = useTheme()
   const aa = useAgeAssurance()
   const {currentAccount} = useSession()
+  const accountStatusBlock = currentAccount
+    ? getAccountStatusBlock(currentAccount)
+    : undefined
+  const ageAssuranceBlock = getAgeAssuranceBlock(aa.state)
   const fullyExpandedCount = useDialogFullyExpandedCountContext()
   const {gtMobile} = useBreakpoints()
 
@@ -260,15 +266,15 @@ export function Shell() {
         hidden={false}
         style={t.name !== 'light' ? 'light' : 'dark'}
       />
-      {currentAccount?.status === 'takendown' ? (
+      {accountStatusBlock === 'takendown' ? (
         <TakendownNavigator />
-      ) : currentAccount?.status === 'deactivated' ? (
+      ) : accountStatusBlock === 'deactivated' ? (
         <Deactivated />
       ) : (
         <>
-          {aa.state.error === 'account-data' ? (
+          {ageAssuranceBlock === 'account-data' ? (
             <DataUnavailableScreen />
-          ) : aa.state.access === aa.Access.None ? (
+          ) : ageAssuranceBlock === 'no-access' ? (
             <NoAccessScreen />
           ) : (
             <RoutesContainer>

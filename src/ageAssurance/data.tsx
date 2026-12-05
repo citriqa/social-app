@@ -31,7 +31,7 @@ import {
   isLegacyBirthdateBug,
 } from '#/ageAssurance/util'
 import {IS_DEV} from '#/env'
-import {useGeolocation} from '#/geolocation'
+import {type Geolocation, useGeolocation} from '#/geolocation'
 import {app, type chat} from '#/lexicons'
 import {device} from '#/storage'
 
@@ -500,6 +500,32 @@ export async function prefetchOtherRequiredData({
     })
   }
 }
+/**
+ * Fetches an account's other required data afresh, whatever is cached.
+ */
+export async function refetchOtherRequiredData({
+  accountClient,
+}: {
+  accountClient: Client
+}) {
+  const did = accountClient.did
+  if (!did) return
+  const wasCleared = watchForClear(did)
+  await cacheHydrationPromise
+  /*
+   * Clearing while the fetch is in flight removes its query, so the result
+   * isn't cached. Clearing before it starts must not let it create one.
+   */
+  if (wasCleared()) return
+  logger.debug(`refetchOtherRequiredData: fetching...`)
+  return qc.fetchQuery({
+    ...otherRequiredDataRetryOptions,
+    queryKey: createOtherRequiredDataQueryKey({did}),
+    queryFn: () => getOtherRequiredData({accountClient}),
+    // Anything cached counts as stale, so this always fetches.
+    staleTime: 0,
+  })
+}
 export function usePatchOtherRequiredData() {
   const {currentAccount} = useSession()
   return useCallback(
@@ -667,20 +693,13 @@ export async function prefetchDeviceSignals({
    * }
    */
 }
+/**
+ * The account's cached region-keyed map of device signals, which
+ * {@link getAgeAssuranceServerData} resolves to the current region.
+ */
 export function useDeviceSignalsQuery() {
   const appviewClient = useAppviewClient()
   const did = appviewClient.did
-  const {data: config} = useConfigQuery()
-  const geolocation = useGeolocation()
-  /*
-   * Resolve the matched config region (no fallback) and key off it, so the read
-   * stays symmetric with the write (see `setDeviceSignalsForRegion`). When
-   * geolocation matches no AA region there's no device grant to surface.
-   */
-  const regionConfig = config
-    ? getAgeAssuranceRegionConfigForGeolocation(config, geolocation)
-    : undefined
-  const regionKey = regionConfig ? createRegionKey(regionConfig) : undefined
 
   return useQuery(
     {
@@ -702,10 +721,6 @@ export function useDeviceSignalsQuery() {
         // region-keyed signals directly via `setDeviceSignalsForRegion`.
         return getDeviceSignalsMapFromCache({did: did!})
       },
-      // The cache holds the full region-keyed map (the writer merges into it);
-      // `select` resolves it to the current region for consumers without
-      // mutating the cached value.
-      select: map => (map && regionKey ? map[regionKey] : undefined),
     },
     qc,
   )
@@ -728,6 +743,86 @@ export function prefetchAgeAssuranceServerData({
     prefetchOtherRequiredData({accountClient}),
     prefetchDeviceSignals({appviewClient}),
   ])
+}
+
+/**
+ * {@link prefetchAgeAssuranceServerData} for a signed-in account the app acts
+ * as without it being current, returning its {@link AgeAssuranceServerData}
+ * and the geolocation it applies to. Its server state and other required data,
+ * such as its birthdate, are fetched afresh, rather than taken from a cache
+ * that may date from whenever the account was last current. A fetch that fails
+ * leaves what was cached, as the current account's queries keep their data
+ * when a refetch fails. Device signals are local only, and read from the cache.
+ */
+export async function fetchAgeAssuranceServerDataForAccount({
+  appviewClient,
+  accountClient,
+}: {
+  appviewClient: Client
+  accountClient: Client
+}): Promise<AgeAssuranceServerData & {geolocation: Geolocation}> {
+  const did = accountClient.assertDid
+  const [config, serverState, otherRequiredData] = await Promise.allSettled([
+    getOrFetchConfig(),
+    refetchServerState({appviewClient}),
+    refetchOtherRequiredData({accountClient}),
+    prefetchDeviceSignals({appviewClient}),
+  ])
+  if (serverState.status === 'rejected') {
+    logger.warn(`fetchAgeAssuranceServerDataForAccount: server state failed`, {
+      safeMessage: (serverState.reason as Error)?.message,
+    })
+  }
+  if (otherRequiredData.status === 'rejected') {
+    logger.warn(
+      `fetchAgeAssuranceServerDataForAccount: other required data failed`,
+      {safeMessage: (otherRequiredData.reason as Error)?.message},
+    )
+  }
+  /*
+   * The current account reads the geolocation from context, which falls back
+   * to an unknown location. The stored copy is the same value.
+   */
+  const geolocation: Geolocation = device.get(['mergedGeolocation']) ?? {
+    countryCode: undefined,
+    regionCode: undefined,
+  }
+  return {
+    geolocation,
+    ...getAgeAssuranceServerData({
+      config: config.status === 'fulfilled' ? config.value : undefined,
+      geolocation,
+      serverState:
+        serverState.status === 'fulfilled'
+          ? serverState.value
+          : getServerStateFromCache({did}),
+      otherRequiredData:
+        otherRequiredData.status === 'fulfilled'
+          ? otherRequiredData.value
+          : getOtherRequiredDataFromCache({did}),
+      // Every fetch has settled, so data that didn't load has failed.
+      otherRequiredDataFailed: true,
+      deviceSignals: getDeviceSignalsMapFromCache({did}),
+    }),
+  }
+}
+
+/**
+ * The cached config once the startup prefetch has settled, or else the config
+ * fetched now, as `useConfigQuery` does when nothing is cached.
+ */
+async function getOrFetchConfig() {
+  await configPrefetchPromise
+  const cached = getConfigFromCache()
+  if (cached) return cached
+  try {
+    return await refetchConfig()
+  } catch (err) {
+    logger.warn(`getOrFetchConfig: failed`, {
+      safeMessage: (err as Error).message,
+    })
+    return undefined
+  }
 }
 
 export function clearAgeAssuranceServerDataForDid({did}: {did: string}) {
@@ -774,6 +869,63 @@ export type AgeAssuranceServerData = {
    */
   deviceSignals: AgeRange.AgeRangeResponse | undefined
 }
+/**
+ * An account's {@link AgeAssuranceServerData}, from its raw server data, the
+ * device signals cached for it and where the device is. The current account's
+ * context and {@link fetchAgeAssuranceServerDataForAccount} both gather it
+ * here, so every account is judged from the same inputs.
+ */
+export function getAgeAssuranceServerData({
+  config,
+  geolocation,
+  serverState,
+  otherRequiredData,
+  otherRequiredDataFailed,
+  deviceSignals,
+}: {
+  config: app.bsky.ageassurance.defs.Config | undefined
+  geolocation: Geolocation
+  serverState: app.bsky.ageassurance.getState.$OutputBody | null | undefined
+  otherRequiredData: OtherRequiredData | undefined
+  /**
+   * Whether loading the other required data has failed. Data that has loaded
+   * counts as a success all the same.
+   */
+  otherRequiredDataFailed: boolean
+  /** The account's region-keyed map of device signals. */
+  deviceSignals: AgeAssuranceDeviceSignals | undefined
+}): AgeAssuranceServerData {
+  /*
+   * Resolve the matched config region (no fallback) and key off it, so the read
+   * stays symmetric with the write (see `setDeviceSignalsForRegion`). When
+   * geolocation matches no AA region there's no device grant to surface.
+   */
+  const regionConfig = config
+    ? getAgeAssuranceRegionConfigForGeolocation(config, geolocation)
+    : undefined
+  return {
+    config,
+    state: serverState?.state,
+    metadata: {
+      // yes, it's weird, but accountCreatedAt comes back on the `getState` endpoint
+      accountCreatedAt: serverState?.metadata?.accountCreatedAt,
+      declaredAge: otherRequiredData?.birthdate
+        ? getAge(new Date(otherRequiredData.birthdate))
+        : undefined,
+      birthdate: otherRequiredData?.birthdate,
+    },
+    otherRequiredDataStatus:
+      otherRequiredData !== undefined
+        ? 'success'
+        : otherRequiredDataFailed
+          ? 'error'
+          : 'pending',
+    deviceSignals: regionConfig
+      ? deviceSignals?.[createRegionKey(regionConfig)]
+      : undefined,
+  }
+}
+
 const AgeAssuranceServerDataContext = createContext<AgeAssuranceServerData>({
   config: undefined,
   state: undefined,
@@ -794,38 +946,34 @@ export function AgeAssuranceServerDataProvider({
   children: React.ReactNode
 }) {
   const {data: config} = useConfigQuery()
-  const serverState = useServerStateQuery()
-  const {state, metadata} = serverState.data || {}
+  const geolocation = useGeolocation()
+  const {data: serverState} = useServerStateQuery()
   const {data, errorUpdatedAt, status} = useOtherRequiredDataQuery()
   /*
    * A data-less query returns to `pending` and clears `error` while refetching,
    * but retains `errorUpdatedAt`. Keep the error screen mounted until data
    * loads successfully.
    */
-  const otherRequiredDataStatus: OtherRequiredDataStatus =
-    data !== undefined
-      ? 'success'
-      : status === 'error' || errorUpdatedAt > 0
-        ? 'error'
-        : 'pending'
-  // `select` resolves the cached region-keyed map to the current region.
+  const otherRequiredDataFailed = status === 'error' || errorUpdatedAt > 0
   const {data: deviceSignals} = useDeviceSignalsQuery()
   const ctx = useMemo(
-    () => ({
+    () =>
+      getAgeAssuranceServerData({
+        config,
+        geolocation,
+        serverState,
+        otherRequiredData: data,
+        otherRequiredDataFailed,
+        deviceSignals,
+      }),
+    [
       config,
-      state,
-      metadata: {
-        // yes, it's weird, but accountCreatedAt comes back on the `getState` endpoint
-        accountCreatedAt: metadata?.accountCreatedAt,
-        declaredAge: data?.birthdate
-          ? getAge(new Date(data.birthdate))
-          : undefined,
-        birthdate: data?.birthdate,
-      },
-      otherRequiredDataStatus,
+      geolocation,
+      serverState,
+      data,
+      otherRequiredDataFailed,
       deviceSignals,
-    }),
-    [config, state, data, metadata, otherRequiredDataStatus, deviceSignals],
+    ],
   )
   return (
     <AgeAssuranceServerDataContext.Provider value={ctx}>

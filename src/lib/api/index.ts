@@ -336,11 +336,10 @@ async function resolveEmbed(
   }
   const quoteLink = getQuoteLink(draft.embed)
   if (quoteLink) {
-    const resolvedLink = await fetchResolveLinkQuery(
-      queryClient,
-      {appviewClient, chatClient},
-      quoteLink,
-    )
+    const resolvedLink = await fetchResolveLinkQuery(queryClient, {
+      url: quoteLink,
+      clients: {appviewClient, chatClient},
+    })
     // A link to a post, which a short link may be, quotes it.
     if (resolvedLink.type === 'record') {
       return {
@@ -491,11 +490,10 @@ async function resolveMedia(
     }
   }
   if (embedDraft.link) {
-    const resolvedLink = await fetchResolveLinkQuery(
-      queryClient,
-      {appviewClient, chatClient},
-      embedDraft.link.uri,
-    )
+    const resolvedLink = await fetchResolveLinkQuery(queryClient, {
+      url: embedDraft.link.uri,
+      clients: {appviewClient, chatClient},
+    })
     if (resolvedLink.type === 'external') {
       let blob: app.bsky.embed.external.External['thumb']
       if (resolvedLink.thumb) {

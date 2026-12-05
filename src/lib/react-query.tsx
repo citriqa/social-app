@@ -14,6 +14,7 @@ import {
 
 import {createPersistedQueryStorage} from '#/lib/persisted-query-storage'
 import {listenNetworkConfirmed, listenNetworkLost} from '#/state/events'
+import {useRemoveSignedOutAccountQueries} from '#/state/queries/signed-out-account-queries'
 import {isQueryPersisted} from '#/state/queries/util'
 import * as env from '#/env'
 import {IS_NATIVE, IS_WEB} from '#/env'
@@ -212,7 +213,13 @@ function QueryProviderInner({
     <PersistQueryClientProvider
       client={queryClient}
       persistOptions={persistOptions}>
+      <RemoveSignedOutAccountQueries />
       {children}
     </PersistQueryClientProvider>
   )
+}
+
+function RemoveSignedOutAccountQueries() {
+  useRemoveSignedOutAccountQueries()
+  return null
 }

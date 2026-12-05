@@ -1,7 +1,9 @@
 import {type DidString} from '@atproto/syntax'
+import {type ModerationOpts} from '@bsky/sdk/moderation'
 import {type QueryClient} from '@tanstack/react-query'
 
 import {isInteractionBlocked} from '#/lib/moderation/blocked-and-muted'
+import {fetchModerationOptsForAccount} from '#/state/preferences/moderation-opts'
 import {
   fetchAccountPost,
   type PostAsAccountBlock,
@@ -13,31 +15,80 @@ import {
   type AccountStatusBlock,
   getAccountStatusBlock,
 } from '#/state/session/account-status'
+import {ageAssuranceForAccountQueryOptions} from '#/ageAssurance/state'
+import {
+  type AgeAssuranceBlock,
+  getAgeAssuranceBlock,
+} from '#/ageAssurance/types'
 import {type app} from '#/lexicons'
+import {isPostHiddenFromAccount} from './moderation'
+
+/**
+ * Why age assurance keeps an account from using the app, if it does; such an
+ * account must not act from another account's session either. Rejects if
+ * that cannot be checked.
+ */
+export async function fetchAgeAssuranceBlock({
+  did,
+  queryClient,
+  getAccountClients,
+}: {
+  did: DidString
+  queryClient: QueryClient
+  getAccountClients: GetAccountClients
+}): Promise<AgeAssuranceBlock | undefined> {
+  const ageAssurance = await queryClient.fetchQuery(
+    ageAssuranceForAccountQueryOptions({did, getAccountClients}),
+  )
+  return getAgeAssuranceBlock(ageAssurance.state)
+}
 
 /**
  * Why an account other than the current one cannot act from the current
  * account's session at all: its stored status (see
- * {@link getAccountStatusBlock}).
+ * {@link getAccountStatusBlock}), checked first as it needs no request, or its
+ * age assurance (see {@link fetchAgeAssuranceBlock}). Rejects if that cannot
+ * be checked.
  */
-export function getAccountActBlock(
-  account: SessionAccount,
-): {accountStatusBlock: AccountStatusBlock} | undefined {
+export async function getAccountActBlock({
+  account,
+  queryClient,
+  getAccountClients,
+}: {
+  account: SessionAccount
+  queryClient: QueryClient
+  getAccountClients: GetAccountClients
+}): Promise<
+  | {accountStatusBlock: AccountStatusBlock}
+  | {ageAssuranceBlock: AgeAssuranceBlock}
+  | undefined
+> {
   const accountStatusBlock = getAccountStatusBlock(account)
   if (accountStatusBlock) {
     return {accountStatusBlock}
+  }
+  const ageAssuranceBlock = await fetchAgeAssuranceBlock({
+    did: account.did,
+    queryClient,
+    getAccountClients,
+  })
+  if (ageAssuranceBlock) {
+    return {ageAssuranceBlock}
   }
   return undefined
 }
 
 /**
  * Why an account other than the current one cannot act on a post it can see,
- * given its own view of the post: a block stands between it and the author.
- * A post it can't see is refused before this, when reading it rejects with
+ * given its own view of the post and its own moderation settings: a block
+ * stands between it and the author, or its moderation hides the post for good
+ * (see {@link isPostHiddenFromAccount}). Posts it could reveal are allowed. A
+ * post it can't see is refused before this, when reading it rejects with
  * `PostNotFoundError`.
  */
 export function getPostActBlock(
   post: app.bsky.feed.defs.PostView,
+  moderationOpts: ModerationOpts,
   {
     ignoreBlocks = false,
   }: {
@@ -51,20 +102,46 @@ export function getPostActBlock(
   if (!ignoreBlocks && isInteractionBlocked(post.author)) {
     return 'blocked'
   }
+  if (isPostHiddenFromAccount(post, moderationOpts)) {
+    return 'hidden-by-moderation'
+  }
   return undefined
 }
 
-/** A post as an account sees it. */
+/**
+ * The account's own moderation settings, as {@link getPostActBlock} needs
+ * them. Posts hidden on this device are left out: the account could reveal
+ * them, so they never stop it.
+ */
+export function fetchActAsModerationOpts({
+  did,
+  queryClient,
+  getAccountClients,
+}: {
+  did: DidString
+  queryClient: QueryClient
+  getAccountClients: GetAccountClients
+}) {
+  return fetchModerationOptsForAccount({
+    did,
+    queryClient,
+    getAccountClients,
+    hiddenPosts: undefined,
+  })
+}
+
+/** A post as an account sees it, and that account's moderation settings. */
 export type PostForAccount = {
   post: app.bsky.feed.defs.PostView
+  moderationOpts: ModerationOpts
 }
 
 /**
  * The post as an account other than the current one sees it, read afresh,
- * for deciding what it may do with the post (see
- * {@link getInteractionBlock}). Read once per action, so the check and the
- * action agree. Rejects if it cannot be read, with `PostNotFoundError` if the
- * account can't see the post.
+ * with its moderation settings, for deciding what it may do with the post
+ * (see {@link getInteractionBlock}). Read once per action, so the check and
+ * the action agree. Rejects if either cannot be read, with
+ * `PostNotFoundError` if the account can't see the post.
  */
 export async function readPostForAccount({
   did,
@@ -77,13 +154,22 @@ export async function readPostForAccount({
   queryClient: QueryClient
   getAccountClients: GetAccountClients
 }): Promise<PostForAccount> {
+  /*
+   * The settings first: reading them applies the labelers the account
+   * subscribes to, so the post read next carries their labels.
+   */
+  const moderationOpts = await fetchActAsModerationOpts({
+    did,
+    queryClient,
+    getAccountClients,
+  })
   const post = await fetchAccountPost({
     queryClient,
     getAccountClients,
     uri,
     accountDid: did,
   })
-  return {post}
+  return {post, moderationOpts}
 }
 
 /**
@@ -92,8 +178,10 @@ export async function readPostForAccount({
  * it does for the current account.
  */
 export function getInteractionBlock(
-  {post}: PostForAccount,
+  {post, moderationOpts}: PostForAccount,
   kind: PostInteractionAsAccountKind,
 ): PostAsAccountBlock | undefined {
-  return getPostActBlock(post, {ignoreBlocks: kind === 'bookmark'})
+  return getPostActBlock(post, moderationOpts, {
+    ignoreBlocks: kind === 'bookmark',
+  })
 }

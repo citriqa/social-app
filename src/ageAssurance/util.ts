@@ -303,6 +303,26 @@ export const makeAgeRestrictedModerationPrefs = (
   labels: DEFAULT_LOGGED_OUT_LABEL_PREFERENCES,
 })
 
+/**
+ * An account's moderation prefs as its age assurance allows them: restricted
+ * unless it has full access and adult content is not disabled for it. The one
+ * rule for every account the app reads moderated content as.
+ */
+export function applyAgeAssuranceToModerationPrefs(
+  prefs: ModerationPrefs,
+  {
+    state,
+    flags,
+  }: {
+    state: Pick<AgeAssuranceState, 'access'>
+    flags?: Pick<AgeAssuranceFlags, 'adultContentDisabled'>
+  },
+): ModerationPrefs {
+  return state.access !== AgeAssuranceAccess.Full || flags?.adultContentDisabled
+    ? makeAgeRestrictedModerationPrefs(prefs)
+    : prefs
+}
+
 export function computeAgeAssuranceFlags({
   state,
   regionConfig,

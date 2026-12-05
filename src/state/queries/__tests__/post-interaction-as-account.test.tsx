@@ -239,9 +239,9 @@ describe('usePostInteractionAsAccountMutation', () => {
 
     // Not indexed yet: only this device knows of the like.
     await act(async () => {
-      await expect(toggleLike({addBlock: 'blocked'})).resolves.toMatchObject({
-        active: false,
-      })
+      await expect(
+        toggleLike({addBlock: 'hidden-by-moderation'}),
+      ).resolves.toMatchObject({active: false})
     })
 
     expect(repo.size).toBe(0)

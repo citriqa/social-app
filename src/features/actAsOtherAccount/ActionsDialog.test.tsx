@@ -140,6 +140,7 @@ describe('ActionsDialog', () => {
   it('labels each action by what the account has, once read', async () => {
     const read = {
       post: {uri: POST_URI, viewer: {like: 'at://like', bookmarked: true}},
+      moderationOpts: {},
     }
     mockReadPostForAccount.mockResolvedValue(read)
     const {onAction} = renderDialog()

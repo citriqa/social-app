@@ -1,11 +1,12 @@
 import {useEffect, useRef} from 'react'
-import {type AtUri} from '@atproto/syntax'
+import {type AtUri, type DidString} from '@atproto/syntax'
 import {
   type InfiniteData,
   type QueryClient,
   type QueryKey,
 } from '@tanstack/react-query'
 
+import {getOtherAccountDid} from '#/state/session/other-account'
 import {app} from '#/lexicons'
 import * as bsky from '#/types/bsky'
 
@@ -163,6 +164,51 @@ export function createQueryKey<T extends Record<string, unknown>>(
   } = {},
 ): StructuredQueryKey<T> {
   return [root, args, options] as const
+}
+
+/**
+ * Whose view a cached result is: an account, a logged-out reader, or `'any'`
+ * for results that are the same for every reader.
+ */
+export type QueryViewer = DidString | 'logged-out' | 'any'
+
+/**
+ * {@link createQueryKey} for results that depend on who reads them, such as
+ * viewer state, blocks or moderation. The viewer is required so that results
+ * read as one account can never be served to another.
+ */
+export function createViewerQueryKey<T extends Record<string, unknown>>(
+  root: string,
+  args: T & {viewer: QueryViewer},
+  options: {persistedVersion?: number} = {},
+): StructuredQueryKey<T & {viewer: QueryViewer}> {
+  return createQueryKey(root, args, options)
+}
+
+/**
+ * The viewer a {@link createViewerQueryKey} key names, or undefined for any
+ * other key.
+ */
+export function getQueryViewer(queryKey: QueryKey): unknown {
+  const args = queryKey[1]
+  return typeof args === 'object' && args !== null && 'viewer' in args
+    ? args.viewer
+    : undefined
+}
+
+/**
+ * The signed-in account other than the current one that a
+ * {@link createViewerQueryKey} key was read as, if it names one. See
+ * `getOtherAccountDid`.
+ */
+export function getQueryOtherAccountViewer(
+  queryKey: QueryKey,
+  currentAccountDid: string | undefined,
+): DidString | undefined {
+  const viewer = getQueryViewer(queryKey)
+  return typeof viewer === 'string' && viewer.startsWith('did:')
+    ? getOtherAccountDid(viewer as DidString, currentAccountDid)
+    : undefined
 }
 
 export function isQueryPersisted(

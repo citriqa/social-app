@@ -26,6 +26,7 @@ import {type AccountStatusBlock} from '#/state/session/account-status'
 import * as Dialog from '#/components/Dialog'
 import {AccountPickerDialog} from '#/components/dialogs/SwitchAccount'
 import * as Toast from '#/components/Toast'
+import {type AgeAssuranceBlock} from '#/ageAssurance/types'
 import {type Metrics, useAnalytics} from '#/analytics'
 import {type app} from '#/lexicons'
 import {ActionsDialog} from './ActionsDialog'
@@ -51,10 +52,11 @@ type LogContext = Metrics['post:actAsAccount:open']['logContext']
  * undo them too. They, and `pickLabel`, are `undefined` when there is no
  * other signed-in account, so callers can leave them unbound.
  *
- * An account that is taken down, deactivated or still in the signup queue
- * is refused with an explanation, as is adding an interaction to a post it
- * can't see or whose author is blocked either way (see `getPostActBlock`).
- * Undoing an interaction is never refused.
+ * An account that is taken down, deactivated or still in the signup queue, or
+ * that age assurance keeps from using the app while it is current, is refused
+ * with an explanation, as is adding an interaction to a post it can't see,
+ * whose author is blocked either way, or that its own moderation hides for
+ * good (see `getPostActBlock`). Undoing an interaction is never refused.
  *
  * Where the feature is off, it reads no accounts, holds no dialog controls,
  * state or mutation and renders nothing, so every post's controls can call it:
@@ -356,11 +358,17 @@ function useRunAsOtherAccount({
        * still undo what it did.
        */
       const accountBlock =
-        only === 'add' ? getAccountActBlock(account) : undefined
+        only === 'add'
+          ? await getAccountActBlock({account, queryClient, getAccountClients})
+          : undefined
       if (accountBlock) {
-        notify(statusBlockMessage(accountBlock.accountStatusBlock, handle), {
-          type: 'warning',
-        })
+        if ('accountStatusBlock' in accountBlock) {
+          notify(statusBlockMessage(accountBlock.accountStatusBlock, handle), {
+            type: 'warning',
+          })
+        } else {
+          showAgeAssuranceBlockToast(accountBlock.ageAssuranceBlock, handle)
+        }
         return
       }
       const postRead =
@@ -547,6 +555,7 @@ function useRunAsOtherAccount({
       case 'blocked':
         return l`Cannot interact with a blocked user as ${handle}`
       case 'not-visible':
+      case 'hidden-by-moderation':
         return postUnavailableMessage(handle)
       default:
         return block satisfies never
@@ -566,6 +575,32 @@ function useRunAsOtherAccount({
         return l`${handle} is still waiting to be activated and can’t do this. Switch to ${handle} to check its status.`
       default:
         return block satisfies never
+    }
+  }
+
+  /**
+   * An account kept out is a refusal, an account whose age assurance couldn't
+   * be read is a failure.
+   */
+  function showAgeAssuranceBlockToast(
+    block: AgeAssuranceBlock,
+    handle: string,
+  ) {
+    switch (block) {
+      case 'no-access':
+        notify(
+          l`${handle} can’t do this until it completes age assurance. Switch to ${handle} to continue.`,
+          {type: 'warning'},
+        )
+        break
+      case 'account-data':
+        notify(
+          l`Couldn’t check age assurance for ${handle}. Switch to ${handle} to continue.`,
+          {type: 'error'},
+        )
+        break
+      default:
+        block satisfies never
     }
   }
 

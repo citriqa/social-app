@@ -12,7 +12,13 @@ jest.unmock('multiformats/hashes/hasher')
 // Keep the app shell and native media modules out of these record checks.
 jest.mock('#/state/session', () => ({}))
 jest.mock('#/state/queries/resolve-link', () => {
-  const resolveLinkQueryOptions = (clients: never, url: string) => ({
+  const resolveLinkQueryOptions = ({
+    url,
+    clients,
+  }: {
+    url: string
+    clients: never
+  }) => ({
     queryKey: ['resolve-link', url],
     staleTime: Infinity,
     queryFn: () =>
@@ -24,9 +30,8 @@ jest.mock('#/state/queries/resolve-link', () => {
     resolveLinkQueryOptions,
     fetchResolveLinkQuery: (
       queryClient: QueryClient,
-      clients: never,
-      url: string,
-    ) => queryClient.fetchQuery(resolveLinkQueryOptions(clients, url)),
+      options: {url: string; clients: never},
+    ) => queryClient.fetchQuery(resolveLinkQueryOptions(options)),
   }
 })
 jest.mock('#/state/queries/threadgate', () => ({

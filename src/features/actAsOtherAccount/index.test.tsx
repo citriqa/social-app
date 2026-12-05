@@ -1,5 +1,6 @@
 import {isValidElement} from 'react'
 import {AccessibilityInfo} from 'react-native'
+import {type ModerationOpts} from '@bsky/sdk/moderation'
 import {i18n} from '@lingui/core'
 import {I18nProvider} from '@lingui/react'
 import {
@@ -12,6 +13,7 @@ import {act, render as rtlRender, waitFor} from '@testing-library/react-native'
 import {sanitizeHandle} from '#/lib/strings/handles'
 import {type PostInteractionAsAccountKind} from '#/state/queries/post'
 import {type SessionAccount} from '#/state/session'
+import {AgeAssuranceAccess, AgeAssuranceStatus} from '#/ageAssurance/types'
 import {useActAsOtherAccount} from '#/features/actAsOtherAccount'
 import {type PostForAccount} from '#/features/actAsOtherAccount/eligibility'
 import {type app} from '#/lexicons'
@@ -33,7 +35,9 @@ const mockPending: Pending[] = []
 const mockMetric = jest.fn()
 const mockToast = jest.fn()
 const mockLoggerError = jest.fn()
+const mockFetchAgeAssurance = jest.fn()
 const mockFetchAccountPost = jest.fn()
+const mockFetchModerationOpts = jest.fn()
 const mockConfirm = jest.fn()
 const mockUseDialogControl = jest.fn(() => ({open: () => {}, close: () => {}}))
 let mockEnabled = true
@@ -92,6 +96,16 @@ jest.mock('#/state/session', () => ({
   useSession: () => ({
     accounts: [mockCurrent, mockAlice, mockBob],
     currentAccount: mockCurrent,
+  }),
+}))
+jest.mock('#/state/preferences/moderation-opts', () => ({
+  fetchModerationOptsForAccount: (args: {did: string}) =>
+    mockFetchModerationOpts(args),
+}))
+jest.mock('#/ageAssurance/state', () => ({
+  ageAssuranceForAccountQueryOptions: ({did}: {did: string}) => ({
+    queryKey: ['ageAssuranceForAccount', did],
+    queryFn: () => mockFetchAgeAssurance(did),
   }),
 }))
 jest.mock('#/analytics', () => ({
@@ -168,6 +182,17 @@ const post = {
 
 i18n.loadAndActivate({locale: 'en', messages: {}})
 
+const moderationOpts: ModerationOpts = {
+  userDid: mockAlice.did,
+  prefs: {
+    adultContentEnabled: true,
+    labels: {},
+    labelers: [],
+    mutedWords: [],
+    hiddenPosts: [],
+  },
+}
+
 beforeEach(() => {
   mockPending.length = 0
   mockEnabled = true
@@ -177,6 +202,13 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockIsAccountSignedIn.mockImplementation(() => true)
   mockFetchAccountPost.mockResolvedValue(post)
+  mockFetchModerationOpts.mockResolvedValue(moderationOpts)
+  mockFetchAgeAssurance.mockResolvedValue({
+    state: {
+      status: AgeAssuranceStatus.Unknown,
+      access: AgeAssuranceAccess.Full,
+    },
+  })
 })
 
 function render() {
@@ -355,6 +387,42 @@ describe('useActAsOtherAccount', () => {
     })
   })
 
+  it('refuses an account whose age assurance keeps it out of the app', async () => {
+    mockFetchAgeAssurance.mockImplementation((did: string) =>
+      Promise.resolve({
+        state:
+          did === mockAlice.did
+            ? {
+                status: AgeAssuranceStatus.Blocked,
+                access: AgeAssuranceAccess.None,
+              }
+            : {
+                status: AgeAssuranceStatus.Unknown,
+                access: AgeAssuranceAccess.Unknown,
+                error: 'account-data',
+              },
+      }),
+    )
+    const result = render()
+
+    actAs(result, 'like', mockAlice)
+    actAs(result, 'repost', mockBob)
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(2))
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.stringContaining(aliceHandle),
+      {type: 'warning'},
+    )
+    expect(mockToast).toHaveBeenCalledWith(expect.stringContaining(bobHandle), {
+      type: 'error',
+    })
+    expect(mockPending).toHaveLength(0)
+    expect(mockMetric).not.toHaveBeenCalledWith(
+      'post:actAsAccount:toggle',
+      expect.anything(),
+    )
+  })
+
   it('refuses a taken-down or deactivated account without acting', async () => {
     const result = render()
 
@@ -369,6 +437,21 @@ describe('useActAsOtherAccount', () => {
     expect(mockToast).toHaveBeenCalledWith(expect.stringContaining(bobHandle), {
       type: 'warning',
     })
+    expect(mockFetchAgeAssurance).not.toHaveBeenCalled()
+    expect(mockPending).toHaveLength(0)
+  })
+
+  it('refuses an account whose age assurance cannot be read', async () => {
+    mockFetchAgeAssurance.mockRejectedValue(new Error('unexpected'))
+    const result = render()
+
+    actAs(result, 'bookmark', mockAlice)
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1))
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.stringContaining(aliceHandle),
+      {type: 'error'},
+    )
     expect(mockPending).toHaveLength(0)
   })
 
@@ -421,6 +504,10 @@ describe('useActAsOtherAccount', () => {
     })
     // A block doesn't stop saving a post.
     expect(mockPending[1].variables.addBlock).toBeUndefined()
+    // Posts hidden on this device don't stop it either.
+    expect(mockFetchModerationOpts).toHaveBeenCalledWith(
+      expect.objectContaining({hiddenPosts: undefined}),
+    )
   })
 
   it('refuses a post the account can’t see without writing anything', async () => {
@@ -451,7 +538,7 @@ describe('useActAsOtherAccount', () => {
       })
       expect(mockActionsDialog?.account).toBe(mockAlice)
 
-      const read = {post}
+      const read = {post, moderationOpts}
       act(() => {
         mockActionsDialog?.onAction(mockAlice, 'like', {read, only: 'add'})
       })
@@ -498,6 +585,7 @@ describe('useActAsOtherAccount', () => {
 describe('useActAsOtherAccount undo', () => {
   const likedRead = {
     post: {...post, viewer: {like: 'at://did:plc:alice/app.bsky.feed.like/1'}},
+    moderationOpts,
   } as unknown as PostForAccount
 
   /** Opens the post menu's actions for Alice and picks “Remove like”. */
@@ -536,6 +624,18 @@ describe('useActAsOtherAccount undo', () => {
     await waitFor(() => expect(mockPending).toHaveLength(1))
     expect(mockPending[0].variables.only).toBe('remove')
     expect(mockToast).not.toHaveBeenCalled()
+  })
+
+  it('removes as an account age assurance keeps out', async () => {
+    mockFetchAgeAssurance.mockResolvedValue({
+      state: {
+        status: AgeAssuranceStatus.Blocked,
+        access: AgeAssuranceAccess.None,
+      },
+    })
+    removeLikeFromMenu(mockAlice)
+    await waitFor(() => expect(mockPending).toHaveLength(1))
+    expect(mockFetchAgeAssurance).not.toHaveBeenCalled()
   })
 
   it('says nothing changed when there was nothing to remove', async () => {
@@ -587,7 +687,7 @@ it('refuses an account still in the signup queue', async () => {
   })
   act(() => {
     mockActionsDialog?.onAction({...mockAlice, signupQueued: true}, 'like', {
-      read: {post},
+      read: {post, moderationOpts},
       only: 'add',
     })
   })

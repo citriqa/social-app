@@ -91,3 +91,24 @@ export function parseAccessFromString(raw: string) {
       return AgeAssuranceAccess.Full
   }
 }
+
+/** See {@link getAgeAssuranceBlock}. */
+export type AgeAssuranceBlock = 'account-data' | 'no-access'
+
+/**
+ * Why age assurance keeps an account from using the app, if it does: while
+ * the account is current, the shell shows `DataUnavailableScreen`
+ * (`'account-data'`) or `NoAccessScreen` (`'no-access'`) instead of the app.
+ * An account kept out this way must not act through another account either.
+ */
+export function getAgeAssuranceBlock(
+  state: AgeAssuranceState,
+): AgeAssuranceBlock | undefined {
+  if (state.error === 'account-data') {
+    return 'account-data'
+  }
+  if (state.access === AgeAssuranceAccess.None) {
+    return 'no-access'
+  }
+  return undefined
+}

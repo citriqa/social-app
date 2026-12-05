@@ -36,7 +36,7 @@ import {app, com} from '#/lexicons'
 import {useIsThreadMuted, useSetThreadMute} from '../cache/thread-mutes'
 import {findProfileQueryData} from './profile'
 import {type GetAccountClients} from './read-as-account'
-import {createQueryKey} from './util'
+import {createViewerQueryKey} from './util'
 import {
   interactionKey,
   type InteractionState,
@@ -121,7 +121,7 @@ function accountPostQueryOptions({
     app.bsky.feed.defs.PostView,
     QueryKey
   >({
-    queryKey: createQueryKey(accountPostQueryKeyRoot, {
+    queryKey: createViewerQueryKey(accountPostQueryKeyRoot, {
       uri: uri ?? '',
       viewer: accountDid,
     }),
@@ -488,8 +488,11 @@ export type PostInteractionAsAccountKind = 'like' | 'repost' | 'bookmark'
  * - `not-visible`: it cannot see the post.
  * - `blocked`: a block stands between it and the author, which keeps the
  *   current account from liking, reposting or quoting too.
+ * - `hidden-by-moderation`: its own moderation hides the post with no way to
+ *   reveal it.
  */
-export type PostAsAccountBlock = 'not-visible' | 'blocked'
+export type PostAsAccountBlock =
+  'not-visible' | 'blocked' | 'hidden-by-moderation'
 
 /**
  * Thrown when an account may not toggle an interaction on a post, for the

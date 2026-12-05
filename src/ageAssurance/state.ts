@@ -1,12 +1,20 @@
 import {useEffect, useMemo, useState} from 'react'
 import type * as AgeRange from 'expo-age-range'
+import {type Client} from '@atproto/lex'
+import {type DidString} from '@atproto/syntax'
 import {computeAgeAssuranceRegionAccess} from '@bsky/sdk/utils'
+import {queryOptions} from '@tanstack/react-query'
 
-import {getAge} from '#/lib/strings/time'
+import {STALE} from '#/state/queries'
+import {type GetAccountClients} from '#/state/queries/read-as-account'
+import {createViewerQueryKey} from '#/state/queries/util'
 import {useSession} from '#/state/session'
+import {FALLBACK_REGION_CONFIG} from '#/ageAssurance/const'
 import {
+  fetchAgeAssuranceServerDataForAccount,
+  getAgeAssuranceServerData,
   getConfigFromCache,
-  getDeviceSignalsFromCacheForRegion,
+  getDeviceSignalsMapFromCache,
   getOtherRequiredDataFromCache,
   getServerStateFromCache,
   type OtherRequiredDataStatus,
@@ -15,6 +23,7 @@ import {
 import {logger} from '#/ageAssurance/logger'
 import {
   AgeAssuranceAccess,
+  type AgeAssuranceFlags,
   type AgeAssuranceMetadata,
   type AgeAssuranceState,
   AgeAssuranceStatus,
@@ -24,7 +33,6 @@ import {
 import {
   computeAgeAssuranceFlags,
   getAgeAssuranceDataFromDeviceSignals,
-  getAgeAssuranceRegionConfigForGeolocation,
   getAgeAssuranceRegionConfigWithFallback,
 } from '#/ageAssurance/util'
 import {type Geolocation, useGeolocation} from '#/geolocation'
@@ -143,8 +151,89 @@ export function computeAgeAssuranceState({
 }
 
 /**
+ * The age assurance of a signed-in account other than the current one, which
+ * the app acts as without switching to it. Computed exactly as the current
+ * account's is, from server data fetched for that account just now: data that
+ * failed to load counts as it does for the current account, so an account the
+ * app would keep out while current is kept out here too. It is not kept up to
+ * date: call it again to see changes.
+ */
+export async function fetchAgeAssuranceForAccount({
+  appviewClient,
+  accountClient,
+}: {
+  appviewClient: Client
+  accountClient: Client
+}): Promise<{state: AgeAssuranceState; flags: AgeAssuranceFlags}> {
+  const {
+    geolocation,
+    config,
+    state: serverState,
+    metadata,
+    otherRequiredDataStatus,
+    deviceSignals,
+  } = await fetchAgeAssuranceServerDataForAccount({
+    appviewClient,
+    accountClient,
+  })
+  const state = computeAgeAssuranceState({
+    hasSession: true,
+    geolocation,
+    config,
+    state: serverState,
+    metadata,
+    otherRequiredDataStatus,
+    deviceSignals,
+  })
+  return {
+    state,
+    flags: computeAgeAssuranceFlags({
+      state,
+      // As `useAgeAssuranceRegionConfigWithFallback` does.
+      regionConfig: config
+        ? getAgeAssuranceRegionConfigWithFallback(config, geolocation)
+        : FALLBACK_REGION_CONFIG,
+      metadata,
+      deviceSignals,
+    }),
+  }
+}
+
+const ageAssuranceForAccountQueryKeyRoot = 'ageAssuranceForAccount'
+
+/**
+ * Query options for {@link fetchAgeAssuranceForAccount}, cached per account
+ * for a minute. Everything that acts as a signed-in account other than the
+ * current one reads that account's age assurance through these, so they all
+ * judge it by the same state.
+ */
+export function ageAssuranceForAccountQueryOptions({
+  did,
+  getAccountClients,
+}: {
+  did: DidString
+  getAccountClients: GetAccountClients
+}) {
+  return queryOptions({
+    queryKey: createViewerQueryKey(ageAssuranceForAccountQueryKeyRoot, {
+      viewer: did,
+    }),
+    staleTime: STALE.MINUTES.ONE,
+    queryFn: async () => {
+      const {appviewClient, pdsClient} = await getAccountClients(did)
+      return fetchAgeAssuranceForAccount({
+        appviewClient,
+        accountClient: pdsClient,
+      })
+    },
+  })
+}
+
+/**
  * This is a last-ditch helper for out-of-band reads of the AA state, such as
- * during account creation. Don't use it for anything else.
+ * during account creation. Don't use it for anything else: it reads whatever is
+ * cached, however old. For an account the app acts as without it being
+ * current, use {@link fetchAgeAssuranceForAccount}, which fetches first.
  */
 export function unsafeGetAndComputeAgeAssurance({did}: {did: string}) {
   const config = getConfigFromCache()
@@ -161,34 +250,22 @@ export function unsafeGetAndComputeAgeAssurance({did}: {did: string}) {
     }
   }
 
-  const region = getAgeAssuranceRegionConfigWithFallback(config, geolocation)
-  /*
-   * Device signals are keyed off the matched config region (no fallback): if
-   * geolocation matches no AA region there's no device grant to read, so we
-   * skip the lookup rather than keying off FALLBACK_REGION_CONFIG. This keeps
-   * the read key symmetric with the write (see `setDeviceSignalsForRegion`).
-   */
-  const deviceRegion = getAgeAssuranceRegionConfigForGeolocation(
-    config,
-    geolocation,
-  )
-  const deviceSignals = deviceRegion
-    ? getDeviceSignalsFromCacheForRegion({did, region: deviceRegion})
-    : undefined
-  const metadata: AgeAssuranceMetadata = {
-    accountCreatedAt: state.metadata?.accountCreatedAt,
-    declaredAge: requiredData?.birthdate
-      ? getAge(new Date(requiredData.birthdate))
-      : undefined,
-    birthdate: requiredData?.birthdate,
-  }
+  const {metadata, otherRequiredDataStatus, deviceSignals} =
+    getAgeAssuranceServerData({
+      config,
+      geolocation,
+      serverState: state,
+      otherRequiredData: requiredData,
+      otherRequiredDataFailed: false,
+      deviceSignals: getDeviceSignalsMapFromCache({did}),
+    })
   const computed = computeAgeAssuranceState({
     hasSession: true,
     config,
     geolocation,
     state: state.state,
     metadata,
-    otherRequiredDataStatus: 'success',
+    otherRequiredDataStatus,
     deviceSignals,
   })
 
@@ -196,7 +273,10 @@ export function unsafeGetAndComputeAgeAssurance({did}: {did: string}) {
     state: computed,
     flags: computeAgeAssuranceFlags({
       state: computed,
-      regionConfig: region,
+      regionConfig: getAgeAssuranceRegionConfigWithFallback(
+        config,
+        geolocation,
+      ),
       metadata,
       deviceSignals,
     }),

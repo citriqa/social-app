@@ -1,6 +1,14 @@
+import {type Client} from '@atproto/lex'
 import {type DidString} from '@atproto/syntax'
 import {addLabeler, removeLabeler} from '@bsky/sdk'
-import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
+import {
+  type QueryKey,
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseQueryOptions,
+} from '@tanstack/react-query'
 import {z} from 'zod'
 
 import {MAX_LABELERS} from '#/lib/constants'
@@ -9,8 +17,14 @@ import {
   preferencesQueryKey,
   usePreferencesQuery,
 } from '#/state/queries/preferences'
-import {createQueryKey} from '#/state/queries/util'
-import {useAppviewClient, usePdsClient} from '#/state/session'
+import {type GetAccountClients} from '#/state/queries/read-as-account'
+import {createQueryKey, createViewerQueryKey} from '#/state/queries/util'
+import {
+  useAppviewClient,
+  useGetAccountClients,
+  usePdsClient,
+} from '#/state/session'
+import {useOtherAccountDid} from '#/state/session/useOtherAccountDid'
 import {app} from '#/lexicons'
 
 const labelerInfoQueryKeyRoot = 'labeler-info'
@@ -25,8 +39,13 @@ export const labelersInfoQueryKey = (dids: string[]) => [
   dids.slice().sort(),
 ]
 
+const labelersDetailedInfoQueryKeyRoot = 'labelers-detailed-info'
 const createLabelersDetailedInfoQueryKey = (dids: string[]) =>
-  createQueryKey('labelers-detailed-info', {dids}, {persistedVersion: 1})
+  createQueryKey(
+    labelersDetailedInfoQueryKeyRoot,
+    {dids},
+    {persistedVersion: 1},
+  )
 
 export function useLabelerInfoQuery({
   did,
@@ -63,21 +82,102 @@ export function useLabelersInfoQuery({dids}: {dids: string[]}) {
   })
 }
 
-export function useLabelersDetailedInfoQuery({dids}: {dids: string[]}) {
-  const client = useAppviewClient()
-  return useQuery({
-    enabled: !!dids.length,
+/**
+ * Query options for detailed views of the given labelers as the current
+ * account sees them.
+ */
+export function labelersDetailedInfoQueryOptions({
+  dids,
+  client,
+}: {
+  dids: string[]
+  client: Client
+}) {
+  return queryOptions<
+    app.bsky.labeler.defs.LabelerViewDetailed[],
+    Error,
+    app.bsky.labeler.defs.LabelerViewDetailed[],
+    QueryKey
+  >({
     queryKey: createLabelersDetailedInfoQueryKey(dids),
     gcTime: GCTIME.INFINITY,
     staleTime: STALE.MINUTES.ONE,
+    queryFn: () => fetchLabelersDetailedInfo(client, dids),
+  })
+}
+
+const accountLabelersDetailedInfoQueryKeyRoot = 'account-labelers-detailed-info'
+
+/**
+ * Query options for detailed views of the given labelers as a signed-in
+ * account other than the current one sees them, read through its own session
+ * (see `getOtherAccountDid`). Not persisted: the set of labelers is that
+ * account's subscriptions, which neither the current account's appview
+ * session nor its persisted storage should see.
+ */
+export function accountLabelersDetailedInfoQueryOptions({
+  dids,
+  accountDid,
+  getAccountClients,
+}: {
+  dids: string[]
+  accountDid: DidString
+  getAccountClients: GetAccountClients
+}) {
+  return queryOptions<
+    app.bsky.labeler.defs.LabelerViewDetailed[],
+    Error,
+    app.bsky.labeler.defs.LabelerViewDetailed[],
+    QueryKey
+  >({
+    staleTime: STALE.MINUTES.ONE,
+    queryKey: createViewerQueryKey(accountLabelersDetailedInfoQueryKeyRoot, {
+      dids,
+      viewer: accountDid,
+    }),
     queryFn: async () => {
-      const res = await client.call(app.bsky.labeler.getServices, {
-        dids: dids as DidString[],
-        detailed: true,
-      })
-      return res.views as app.bsky.labeler.defs.LabelerViewDetailed[]
+      const {appviewClient} = await getAccountClients(accountDid)
+      return fetchLabelersDetailedInfo(appviewClient, dids)
     },
   })
+}
+
+/** Detailed views of the given labelers, as a signed-in account sees them. */
+export function useLabelersDetailedInfoQuery({
+  dids,
+  accountDid,
+}: {
+  dids: string[]
+  /**
+   * The account to read as; the current one when undefined. See
+   * `getOtherAccountDid`.
+   */
+  accountDid?: DidString
+}) {
+  const otherAccountDid = useOtherAccountDid(accountDid)
+  const client = useAppviewClient()
+  const getAccountClients = useGetAccountClients()
+  const options: UseQueryOptions<
+    app.bsky.labeler.defs.LabelerViewDetailed[],
+    Error,
+    app.bsky.labeler.defs.LabelerViewDetailed[],
+    QueryKey
+  > = otherAccountDid
+    ? accountLabelersDetailedInfoQueryOptions({
+        dids,
+        accountDid: otherAccountDid,
+        getAccountClients,
+      })
+    : labelersDetailedInfoQueryOptions({dids, client})
+  return useQuery({...options, enabled: !!dids.length})
+}
+
+async function fetchLabelersDetailedInfo(client: Client, dids: string[]) {
+  const res = await client.call(app.bsky.labeler.getServices, {
+    dids: dids as DidString[],
+    detailed: true,
+  })
+  return res.views as app.bsky.labeler.defs.LabelerViewDetailed[]
 }
 
 export function useRemoveLabelersMutation() {
