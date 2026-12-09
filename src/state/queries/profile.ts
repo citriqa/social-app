@@ -26,6 +26,8 @@ import {
 import {uploadBlob} from '#/lib/api'
 import {until} from '#/lib/async/until'
 import {useToggleMutationQueue} from '#/lib/hooks/useToggleMutationQueue'
+import {isNetworkError} from '#/lib/network-error'
+import {logger} from '#/logger'
 import {updateProfileShadow} from '#/state/cache/profile-shadow'
 import {type Shadow} from '#/state/cache/types'
 import {type ImageMeta} from '#/state/gallery'
@@ -36,8 +38,14 @@ import {
   unstableCacheProfileView,
   useUnstableProfileViewCache,
 } from '#/state/queries/unstable-profile-cache'
+import {createQueryKey} from '#/state/queries/util'
 import {useUpdateProfileVerificationCache} from '#/state/queries/verification/useUpdateProfileVerificationCache'
-import {useAppviewClient, usePdsClient, useSession} from '#/state/session'
+import {
+  useAppviewClient,
+  usePdsClient,
+  usePublicAppviewClient,
+  useSession,
+} from '#/state/session'
 import * as userActionHistory from '#/state/userActionHistory'
 import {useAnalytics} from '#/analytics'
 import {type Metrics, toClout} from '#/analytics/metrics'
@@ -65,6 +73,10 @@ export const profilesQueryKey = (handles: string[]) => [
   profilesQueryKeyRoot,
   handles,
 ]
+
+const publicProfilesQueryKeyRoot = 'publicProfiles'
+export const publicProfilesQueryKey = (dids: string[]) =>
+  createQueryKey(publicProfilesQueryKeyRoot, {dids})
 
 export function useProfileQuery({
   did,
@@ -115,6 +127,64 @@ export function useProfilesQuery({
     },
     placeholderData: maintainData ? keepPreviousData : undefined,
   })
+}
+
+/**
+ * Loads public profile views without any account's session, through the
+ * public appview.
+ *
+ * For lists of the user's own accounts: fetching them together through one
+ * account's session would tell that account's PDS and appview that they belong
+ * to the same person. The views carry no viewer state, so they are cached under
+ * their own key rather than with the current account's profile queries.
+ */
+export function usePublicProfilesQuery({dids}: {dids: string[]}) {
+  const client = usePublicAppviewClient()
+  return useQuery({
+    enabled: dids.length > 0,
+    staleTime: STALE.MINUTES.FIVE,
+    queryKey: publicProfilesQueryKey(dids),
+    queryFn: async () => {
+      try {
+        return await client.call(app.bsky.actor.getProfiles, {
+          actors: dids as AtIdentifierString[],
+        })
+      } catch (error) {
+        if (!isNetworkError(error)) {
+          logger.error('Failed to fetch public profiles', {
+            safeMessage: error,
+          })
+        }
+        throw error
+      }
+    },
+  })
+}
+
+/**
+ * The profiles of the signed-in accounts, for an account switcher. The current
+ * account's own is read through its session from the profile cache, so it is
+ * fresh after an edit. The others are read without any session (see
+ * {@link usePublicProfilesQuery}). Logged out, there is no current account,
+ * so every stored account's is read without a session.
+ */
+export function useSignedInAccountProfiles() {
+  const {currentAccount, accounts} = useSession()
+  const currentProfile = useProfileQuery({did: currentAccount?.did})
+  const otherProfiles = usePublicProfilesQuery({
+    dids: accounts
+      .map(account => account.did)
+      .filter(did => did !== currentAccount?.did),
+  })
+  return {
+    /** The current account's profile, once loaded. */
+    currentProfile: currentProfile.data,
+    /** The profile of another signed-in account, once loaded. */
+    getOtherProfile: (did: string) =>
+      otherProfiles.data?.profiles.find(profile => profile.did === did),
+    /** Why the other accounts' profiles could not be loaded, if they could not. */
+    otherProfilesError: otherProfiles.error,
+  }
 }
 
 export function usePrefetchProfileQuery() {
@@ -266,6 +336,9 @@ export function useProfileUpdateMutation() {
       })
       void queryClient.invalidateQueries({
         queryKey: [profilesQueryKeyRoot, [variables.profile.did]],
+      })
+      void queryClient.invalidateQueries({
+        queryKey: [publicProfilesQueryKeyRoot],
       })
       await updateProfileVerificationCache({profile: variables.profile})
     },
@@ -734,10 +807,15 @@ export function* findAllProfilesInQueryData(
       yield queryData
     }
   }
-  const profilesQueryDatas =
-    queryClient.getQueriesData<app.bsky.actor.getProfiles.$OutputBody>({
+  const profilesQueryDatas = [
+    ...queryClient.getQueriesData<app.bsky.actor.getProfiles.$OutputBody>({
       queryKey: [profilesQueryKeyRoot],
-    })
+    }),
+    // so status and verification shadows also reach the account list
+    ...queryClient.getQueriesData<app.bsky.actor.getProfiles.$OutputBody>({
+      queryKey: [publicProfilesQueryKeyRoot],
+    }),
+  ]
   for (const [_queryKey, queryData] of profilesQueryDatas) {
     if (!queryData) {
       continue

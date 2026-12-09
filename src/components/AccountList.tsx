@@ -7,7 +7,7 @@ import {Trans} from '@lingui/react/macro'
 import {isJwtExpired} from '#/lib/jwt'
 import {sanitizeDisplayName} from '#/lib/strings/display-names'
 import {sanitizeHandle} from '#/lib/strings/handles'
-import {useProfilesQuery} from '#/state/queries/profile'
+import {useSignedInAccountProfiles} from '#/state/queries/profile'
 import {type SessionAccount, useSession} from '#/state/session'
 import {UserAvatar} from '#/view/com/util/UserAvatar'
 import {atoms as a, useTheme} from '#/alf'
@@ -34,9 +34,7 @@ export function AccountList({
   const {currentAccount, accounts} = useSession()
   const t = useTheme()
   const {_} = useLingui()
-  const {data: profiles} = useProfilesQuery({
-    handles: accounts.map(acc => acc.did),
-  })
+  const {currentProfile, getOtherProfile} = useSignedInAccountProfiles()
 
   const onPressAddAccount = useCallback(() => {
     onSelectOther()
@@ -54,7 +52,11 @@ export function AccountList({
       {accounts.map(account => (
         <Fragment key={account.did}>
           <AccountItem
-            profile={profiles?.profiles.find(p => p.did === account.did)}
+            profile={
+              account.did === currentAccount?.did
+                ? currentProfile
+                : getOtherProfile(account.did)
+            }
             account={account}
             onSelect={onSelectAccount}
             isCurrentAccount={account.did === currentAccount?.did}

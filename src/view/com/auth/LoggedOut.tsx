@@ -6,8 +6,8 @@ import {useQueryClient} from '@tanstack/react-query'
 
 import {PressableScale} from '#/lib/custom-animations/PressableScale'
 import {STALE} from '#/state/queries'
-import {profilesQueryKey} from '#/state/queries/profile'
-import {useAppviewClient, useSession} from '#/state/session'
+import {publicProfilesQueryKey} from '#/state/queries/profile'
+import {usePublicAppviewClient, useSession} from '#/state/session'
 import {useSetActiveLanding} from '#/state/shell/landing'
 import {
   useLoggedOutView,
@@ -66,12 +66,13 @@ export function LoggedOut({onDismiss}: {onDismiss?: () => void}) {
 
   const queryClient = useQueryClient()
   const {accounts} = useSession()
-  const client = useAppviewClient()
+  const client = usePublicAppviewClient()
   useEffect(() => {
     const actors = accounts.map(acc => acc.did)
     if (actors.length === 0) return
+    // warms the account chooser, see usePublicProfilesQuery
     void queryClient.prefetchQuery({
-      queryKey: profilesQueryKey(actors),
+      queryKey: publicProfilesQueryKey(actors),
       staleTime: STALE.MINUTES.FIVE,
       queryFn: async () => {
         return await client.call(app.bsky.actor.getProfiles, {actors})
