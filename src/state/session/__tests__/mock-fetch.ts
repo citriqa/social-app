@@ -1,10 +1,11 @@
+import {type SessionData} from '@atproto/lex-password-session'
 import {jest} from '@jest/globals'
 
+import {type Schema} from '#/state/persisted/schema'
 import {type SessionAccount} from '../types'
 
 /*
- * Shared fixtures for the suites that drive a real `PasswordSession` over a
- * stubbed network. Not a suite itself - the filename deliberately avoids the
+ * Shared fixtures for the session suites. Not a suite itself - the filename deliberately avoids the
  * `-test` suffix so jest does not collect it.
  */
 
@@ -24,7 +25,10 @@ export function json(body: unknown, status = 200) {
 }
 
 /** A minimal valid DID document whose only service entry is a PDS. */
-export function makeDidDoc(pdsUrl: string, did: string = DID) {
+export function makeDidDoc(
+  pdsUrl: string,
+  did: string = DID,
+): NonNullable<SessionData['didDoc']> {
   return {
     id: did,
     service: [
@@ -56,6 +60,38 @@ export function makeAccount(
     isSelfHosted: false,
     ...overrides,
   }
+}
+
+/**
+ * An account other than the default one, named `name`: its DID, handle, email
+ * and first tokens (`<name>-refresh-1`, `<name>-access-1`) derive from it.
+ */
+export function makeNamedAccount(
+  name: string,
+  overrides: Partial<SessionAccount> = {},
+): SessionAccount {
+  return makeAccount({
+    did: `did:plc:${name}`,
+    handle: `${name}.test`,
+    email: `${name}@example.com`,
+    refreshJwt: `${name}-refresh-1`,
+    accessJwt: `${name}-access-1`,
+    ...overrides,
+  })
+}
+
+/**
+ * Deliver another tab's write to the provider's newest `persisted` listener,
+ * as the storage event would, for suites that mock `#/state/persisted` with a
+ * `latest` value and a list of listeners.
+ */
+export function emitSynced(
+  persisted: {latest: Schema['session']},
+  listeners: readonly ((value: Schema['session']) => void)[],
+  value: Schema['session'],
+) {
+  persisted.latest = value
+  listeners[listeners.length - 1](value)
 }
 
 /**

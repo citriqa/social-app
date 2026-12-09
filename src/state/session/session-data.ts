@@ -81,3 +81,13 @@ export function sessionAccountToSessionData(
 export function isSessionExpired(account: SessionAccount) {
   return account.accessJwt ? isJwtExpired(account.accessJwt) : true
 }
+
+/**
+ * Whether a stored account holds tokens at all, expired or not. Session
+ * bookkeeping (persisting, syncing between tabs, resuming, signing out on the
+ * server) goes by this: a token past its expiry is still the account's until
+ * the server rejects it.
+ */
+export function hasSessionTokens(account: SessionAccount) {
+  return !!account.refreshJwt
+}

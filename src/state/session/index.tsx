@@ -43,10 +43,12 @@ import {
   redactSessionData,
   redactState,
 } from './logging'
+import {hasSessionTokens} from './session-data'
 export type {SessionAccount} from '#/state/session/types'
 
 import {clearPersistedQueryStorage} from '#/lib/persisted-query-storage'
 import {
+  type SessionAccount,
   type SessionApiContext,
   type SessionStateContext,
 } from '#/state/session/types'
@@ -84,6 +86,12 @@ ApiContext.displayName = 'SessionApiContext'
 class SessionStore {
   private state: State
   private listeners = new Set<() => void>()
+  /**
+   * The account another tab made current, while this tab is logged out and
+   * still resuming it. Persisting "no current account" in that window would
+   * log every other tab out, so writes keep this account current instead.
+   */
+  private adoptingDid: string | undefined
 
   constructor() {
     // Careful: By the time this runs, `persisted` needs to already be filled.
@@ -103,17 +111,42 @@ class SessionStore {
     }
   }
 
+  /**
+   * Whether this tab is still adopting `did`, the account another tab made
+   * current: it has no current account of its own yet, and storage still has
+   * `did` current and signed in.
+   */
+  isAdopting(did: string) {
+    if (this.adoptingDid !== did) {
+      return false
+    }
+    const {accounts, currentAccount} = persisted.readLatest('session')
+    return (
+      currentAccount?.did === did &&
+      accounts.some(a => a.did === did && hasSessionTokens(a))
+    )
+  }
+
   dispatch = (action: Action) => {
     const nextState = reducer(this.state, action)
     this.state = nextState
+    if (nextState.currentBundleState.did) {
+      this.adoptingDid = undefined
+    } else if (action.type === 'synced-accounts') {
+      // The provider resumes the synced current account if it has tokens.
+      this.adoptingDid = action.syncedAccounts.find(
+        a => a.did === action.syncedCurrentDid && hasSessionTokens(a),
+      )?.did
+    } else if (action.type === 'logged-out-every-account') {
+      this.adoptingDid = undefined
+    }
     // Persist synchronously without waiting for the React render cycle.
     if (nextState.needsPersist) {
       nextState.needsPersist = false
+      const currentDid = nextState.currentBundleState.did ?? this.adoptingDid
       const persistedData = {
         accounts: nextState.accounts,
-        currentAccount: nextState.accounts.find(
-          a => a.did === nextState.currentBundleState.did,
-        ),
+        currentAccount: nextState.accounts.find(a => a.did === currentDid),
       }
       addSessionDebugLog({
         type: 'persisted:broadcast',
@@ -124,6 +157,12 @@ class SessionStore {
     this.listeners.forEach(listener => listener())
   }
 }
+
+/**
+ * How many times a tab tries to resume the account another tab made current
+ * when the resume fails.
+ */
+const MAX_ADOPTION_ATTEMPTS = 3
 
 export function Provider({children}: React.PropsWithChildren<{}>) {
   const ax = useAnalyticsBase()
@@ -416,20 +455,32 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
     [store, cancelPendingTask, onboardingDispatch, ax],
   )
 
-  const resumeSession = useCallback<SessionApiContext['resumeSession']>(
-    async (storedAccount, isSwitchingAccounts = false) => {
-      addSessionDebugLog({
-        type: 'method:start',
-        method: 'resumeSession',
-        account: redactAccount(storedAccount),
-      })
+  /**
+   * Make `storedAccount` current, resuming its session from its tokens. If the
+   * account is signed out or removed meanwhile, it is not made current.
+   *
+   * Like other session work, a resume is dropped when newer work cancels it.
+   * An adoption of the account another tab made current is not, as long as
+   * this tab is still adopting that account (see `SessionStore.isAdopting`):
+   * work such as removing another account is unrelated to it.
+   */
+  const resumeAccount = useCallback(
+    async (
+      storedAccount: SessionAccount,
+      {
+        isSwitchingAccounts = false,
+        isAdoption = false,
+      }: {isSwitchingAccounts?: boolean; isAdoption?: boolean} = {},
+    ) => {
       const signal = cancelPendingTask()
+      const isCancelled = () =>
+        signal.aborted && !(isAdoption && store.isAdopting(storedAccount.did))
       const {bundle, account} = await createSessionBundleAndResume(
         storedAccount,
         onSessionChange,
       )
 
-      if (signal.aborted) {
+      if (isCancelled()) {
         // The factory returns an armed bundle, so a superseded resume must dispose it.
         disposeBundle(bundle)
         return
@@ -461,6 +512,47 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
       }
     },
     [store, onSessionChange, cancelPendingTask, onboardingDispatch],
+  )
+
+  const resumeSession = useCallback<SessionApiContext['resumeSession']>(
+    async (storedAccount, isSwitchingAccounts = false) => {
+      addSessionDebugLog({
+        type: 'method:start',
+        method: 'resumeSession',
+        account: redactAccount(storedAccount),
+      })
+      await resumeAccount(storedAccount, {isSwitchingAccounts})
+    },
+    [resumeAccount],
+  )
+
+  /**
+   * Adopt the account another tab made current. A failed resume is retried,
+   * a bounded number of times, while this tab is still adopting the account.
+   */
+  const adoptAccount = useCallback(
+    async (storedAccount: SessionAccount) => {
+      addSessionDebugLog({
+        type: 'method:start',
+        method: 'resumeSession',
+        account: redactAccount(storedAccount),
+      })
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await resumeAccount(storedAccount, {isAdoption: true})
+          return
+        } catch {
+          // Stays logged out, as after any failed resume.
+          if (
+            attempt >= MAX_ADOPTION_ATTEMPTS ||
+            !store.isAdopting(storedAccount.did)
+          ) {
+            return
+          }
+        }
+      }
+    },
+    [store, resumeAccount],
   )
 
   const partialRefreshSession = useCallback<
@@ -600,7 +692,7 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
       if (syncedAccount && syncedAccount.refreshJwt) {
         if (syncedAccount.did !== state.currentBundleState.did) {
           // The leader refreshes before broadcasting, so followers receive fresh tokens.
-          void resumeSession(syncedAccount)
+          void adoptAccount(syncedAccount)
         } else {
           /*
            * PasswordSession cannot be patched in place. Rebuild from the tokens
@@ -659,7 +751,7 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
         }
       }
     })
-  }, [store, state, resumeSession, onSessionChange, cancelPendingTask])
+  }, [store, state, adoptAccount, onSessionChange, cancelPendingTask])
 
   const stateContext = useMemo(
     () => ({

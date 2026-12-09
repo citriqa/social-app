@@ -4,6 +4,17 @@ import {act, render} from '@testing-library/react-native'
 
 import {type Schema} from '#/state/persisted/schema'
 import {type SessionAccount} from '../types'
+import {
+  DID,
+  DIDDOC_PDS_HOST,
+  emitSynced,
+  HANDLE,
+  makeAccount,
+  makeDidDoc,
+  makeNamedAccount,
+  PDS_HOST,
+  SERVICE,
+} from './mock-fetch'
 
 /*
  * The provider pulls the whole app shell in through `#/state/util` and the
@@ -24,6 +35,8 @@ const mockPersisted: {session: Schema['session']; latest: Schema['session']} = {
  * exists to catch.
  */
 const mockPersistedListeners: ((value: Schema['session']) => void)[] = []
+/** Every session value the provider wrote, oldest first. */
+const mockPersistedWrites: Schema['session'][] = []
 jest.mock('#/state/persisted', () => {
   const {
     defaults,
@@ -38,7 +51,12 @@ jest.mock('#/state/persisted', () => {
       key === 'session'
         ? mockPersisted.latest
         : defaults[key as keyof typeof defaults],
-    write: () => Promise.resolve(),
+    write: (key: string, value: Schema['session']) => {
+      if (key === 'session') {
+        mockPersistedWrites.push(value)
+      }
+      return Promise.resolve()
+    },
     onUpdate: (_key: string, cb: (value: Schema['session']) => void) => {
       mockPersistedListeners.push(cb)
       return () => {}
@@ -129,28 +147,6 @@ import {
 } from '#/state/session/session-core'
 import {type SessionApiContext} from '#/state/session/types'
 
-const DID = 'did:plc:example123'
-const SERVICE = 'https://bsky.social/'
-
-function makeAccount(overrides: Partial<SessionAccount> = {}): SessionAccount {
-  return {
-    service: SERVICE,
-    did: DID,
-    handle: 'alice.test',
-    email: 'alice@example.com',
-    emailConfirmed: true,
-    emailAuthFactor: false,
-    refreshJwt: 'refresh-jwt-1',
-    accessJwt: 'access-jwt-1',
-    signupQueued: false,
-    active: true,
-    status: undefined,
-    pdsUrl: undefined,
-    isSelfHosted: false,
-    ...overrides,
-  }
-}
-
 /*
  * The provider only ever reads `bundle.agent` (for context) and
  * `bundle.session.destroyed` / `bundle.session.session` (for the cross-tab
@@ -230,12 +226,35 @@ async function renderLoggedIn(
   }
 }
 
+/** Render the provider for a tab that is logged out, holding `accounts`. */
+function renderLoggedOut(accounts: SessionAccount[]) {
+  mockPersisted.session = {accounts, currentAccount: undefined}
+  mockPersisted.latest = mockPersisted.session
+  let api!: SessionApiContext
+  let session!: ReturnType<typeof useSession>
+  function Probe() {
+    api = useSessionApi()
+    session = useSession()
+    return null
+  }
+  render(
+    <Provider>
+      <Probe />
+    </Provider>,
+  )
+  return {
+    api: () => api,
+    currentAccount: () => session.currentAccount,
+    hasSession: () => session.hasSession,
+  }
+}
+
 /** The dying payload PasswordSession threads through its `onDeleted` hook. */
 function dyingData(refreshJwt: string): SessionData {
   return {
     accessJwt: 'dead-access-jwt',
     refreshJwt,
-    handle: 'alice.test',
+    handle: HANDLE,
     did: DID,
     active: true,
     service: SERVICE,
@@ -250,7 +269,7 @@ function refreshedData(
   return {
     accessJwt: 'fresh-access-jwt',
     refreshJwt,
-    handle: 'alice.test',
+    handle: HANDLE,
     did: DID,
     active: true,
     service: SERVICE,
@@ -258,24 +277,11 @@ function refreshedData(
   }
 }
 
-/** A minimal valid DID document whose only service entry is a PDS. */
-function makeDidDoc(pdsUrl: string): SessionData['didDoc'] {
-  return {
-    id: DID,
-    service: [
-      {
-        id: '#atproto_pds',
-        type: 'AtprotoPersonalDataServer',
-        serviceEndpoint: pdsUrl,
-      },
-    ],
-  }
-}
-
 beforeEach(() => {
   mockPersisted.session = {accounts: [], currentAccount: undefined}
   mockPersisted.latest = {accounts: [], currentAccount: undefined}
   mockPersistedListeners.length = 0
+  mockPersistedWrites.length = 0
   mockRebuilds.length = 0
   mockLogin.mockReset()
   mockResume.mockReset()
@@ -312,7 +318,7 @@ describe('expiry rescue', () => {
         bundle as unknown as SessionBundle,
         DID,
         'expired',
-        dyingData('refresh-jwt-1'),
+        dyingData('refresh-jwt'),
       )
     })
 
@@ -341,7 +347,7 @@ describe('expiry rescue', () => {
         bundle as unknown as SessionBundle,
         DID,
         'expired',
-        dyingData('refresh-jwt-1'),
+        dyingData('refresh-jwt'),
       )
     })
 
@@ -369,7 +375,7 @@ describe('expiry rescue', () => {
         bundle as unknown as SessionBundle,
         DID,
         'expired',
-        dyingData('refresh-jwt-1'),
+        dyingData('refresh-jwt'),
       )
     })
     expect(mockRebuilds.length).toBe(1)
@@ -404,9 +410,6 @@ describe('expiry rescue', () => {
  * the entryway instead of the account's PDS.
  */
 describe('refresh persistence', () => {
-  const PDS_HOST = 'https://shimeji.us-east.host.bsky.network'
-  const DIDDOC_PDS_HOST = 'https://morel.us-west.host.bsky.network'
-
   it('keeps the stored pdsUrl when the refresh carries no didDoc', async () => {
     const account = makeAccount({pdsUrl: `${PDS_HOST}/`})
     const bundle = makeBundle(account)
@@ -449,11 +452,6 @@ describe('refresh persistence', () => {
   })
 })
 
-/** Deliver a cross-tab `persisted` update to the provider's newest listener. */
-function emitSynced(session: Schema['session']) {
-  mockPersistedListeners[mockPersistedListeners.length - 1](session)
-}
-
 /*
  * A `PasswordSession` cannot be patched in place, so adopting tokens another
  * tab refreshed means rebuilding the bundle. Doing that for every broadcast
@@ -468,7 +466,10 @@ describe('cross-tab sync', () => {
     const {hasSession} = await renderLoggedIn(account, bundle)
 
     act(() => {
-      emitSynced({accounts: [account], currentAccount: account})
+      emitSynced(mockPersisted, mockPersistedListeners, {
+        accounts: [account],
+        currentAccount: account,
+      })
     })
 
     /* identical tokens: nothing to adopt, so no rebuild */
@@ -486,7 +487,10 @@ describe('cross-tab sync', () => {
       refreshJwt: 'refresh-jwt-2',
     })
     act(() => {
-      emitSynced({accounts: [rotated], currentAccount: rotated})
+      emitSynced(mockPersisted, mockPersistedListeners, {
+        accounts: [rotated],
+        currentAccount: rotated,
+      })
     })
 
     expect(mockRebuilds.length).toBe(1)
@@ -544,7 +548,10 @@ describe('cross-tab sync', () => {
 
     const loggedOut = makeAccount({accessJwt: undefined, refreshJwt: undefined})
     act(() => {
-      emitSynced({accounts: [loggedOut], currentAccount: loggedOut})
+      emitSynced(mockPersisted, mockPersistedListeners, {
+        accounts: [loggedOut],
+        currentAccount: loggedOut,
+      })
     })
 
     await act(async () => {
@@ -555,5 +562,114 @@ describe('cross-tab sync', () => {
     /* the superseded resume disposed its bundle rather than signing back in */
     expect(mockDisposeBundle).toHaveBeenCalledWith(resumedBundle)
     expect(mockRebuilds.length).toBe(0)
+  })
+
+  it('keeps the synced current account in storage while adopting it', async () => {
+    const account = makeAccount()
+    const {api, hasSession} = await renderLoggedIn(account, makeBundle(account))
+
+    const bob = makeNamedAccount('bob')
+    const carol = makeNamedAccount('carol')
+
+    /* another tab switched to Bob; resuming him here is still in flight */
+    mockResume.mockReturnValueOnce(new Promise(() => {}))
+    act(() => {
+      emitSynced(mockPersisted, mockPersistedListeners, {
+        accounts: [bob, account, carol],
+        currentAccount: bob,
+      })
+    })
+    expect(mockResume).toHaveBeenCalledTimes(1)
+    expect(hasSession()).toBe(false)
+
+    /*
+     * Anything this tab persists before Bob is adopted must not tell the other
+     * tabs that nobody is signed in: they would all log out.
+     */
+    act(() => {
+      api.removeAccount(carol)
+    })
+    const written = mockPersistedWrites[mockPersistedWrites.length - 1]
+    expect(written.accounts.map(a => a.did)).toEqual([bob.did, account.did])
+    expect(written.currentAccount?.did).toBe(bob.did)
+  })
+
+  describe('adopting the account another tab made current', () => {
+    const bob = makeNamedAccount('bob')
+    const carol = makeNamedAccount('carol')
+
+    it('is not dropped by unrelated work cancelling the resume', async () => {
+      const {api, currentAccount} = renderLoggedOut([carol])
+
+      let finishResume!: () => void
+      mockResume.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finishResume = () =>
+              resolve({bundle: makeBundle(bob), account: bob})
+          }),
+      )
+      act(() => {
+        emitSynced(mockPersisted, mockPersistedListeners, {
+          accounts: [bob, carol],
+          currentAccount: bob,
+        })
+      })
+      expect(mockResume).toHaveBeenCalledTimes(1)
+
+      // The user removes Carol from the chooser while Bob is being adopted.
+      act(() => {
+        api().removeAccount(carol)
+      })
+      expect(mockPersisted.latest.currentAccount?.did).toBe(bob.did)
+
+      await act(async () => {
+        finishResume()
+        await new Promise(resolve => setTimeout(resolve, 0))
+      })
+
+      expect(mockResume).toHaveBeenCalledTimes(1)
+      expect(currentAccount()?.did).toBe(bob.did)
+    })
+
+    it('is retried when the resume rejects', async () => {
+      const {currentAccount} = renderLoggedOut([carol])
+      mockResume.mockRejectedValueOnce(new Error('resume failed'))
+      mockResume.mockResolvedValue({bundle: makeBundle(bob), account: bob})
+
+      await act(async () => {
+        emitSynced(mockPersisted, mockPersistedListeners, {
+          accounts: [bob, carol],
+          currentAccount: bob,
+        })
+        await new Promise(resolve => setTimeout(resolve, 0))
+      })
+
+      expect(mockResume).toHaveBeenCalledTimes(2)
+      expect(currentAccount()?.did).toBe(bob.did)
+    })
+
+    it('is given up once another tab made someone else current', async () => {
+      renderLoggedOut([carol])
+      mockResume.mockImplementationOnce(() => {
+        // Meanwhile another tab switched to Carol.
+        mockPersisted.latest = {
+          accounts: [bob, carol],
+          currentAccount: carol,
+        }
+        return Promise.reject(new Error('resume failed'))
+      })
+      mockResume.mockResolvedValue({bundle: makeBundle(bob), account: bob})
+
+      await act(async () => {
+        emitSynced(mockPersisted, mockPersistedListeners, {
+          accounts: [bob, carol],
+          currentAccount: bob,
+        })
+        await new Promise(resolve => setTimeout(resolve, 0))
+      })
+
+      expect(mockResume).toHaveBeenCalledTimes(1)
+    })
   })
 })
