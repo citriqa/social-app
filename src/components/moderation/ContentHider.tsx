@@ -1,4 +1,4 @@
-import {useMemo, useState} from 'react'
+import {createContext, useContext, useMemo, useState} from 'react'
 import {type StyleProp, View, type ViewStyle} from 'react-native'
 import Animated, {FadeIn, LinearTransition} from 'react-native-reanimated'
 import {type ModerationUI} from '@bsky/sdk/moderation'
@@ -16,11 +16,28 @@ import {sanitizeDisplayName} from '#/lib/strings/display-names'
 import {useLabelDefinitions} from '#/state/preferences'
 import {atoms as a, native, useBreakpoints, useTheme, web} from '#/alf'
 import {Button} from '#/components/Button'
+import {getInertProps} from '#/components/Inert'
 import {
   ModerationDetailsDialog,
   useModerationDetailsDialogControl,
 } from '#/components/moderation/ModerationDetailsDialog'
 import {Text} from '#/components/Typography'
+
+const InertContentContext = createContext(false)
+
+/**
+ * Makes what each `ContentHider` inside shows out of reach (see
+ * {@link getInertProps}), while its own controls stay reachable. For previews,
+ * such as the composer's, that must not open what they show but whose hidden
+ * content can still be revealed.
+ */
+export function InertContentProvider({children}: {children: React.ReactNode}) {
+  return (
+    <InertContentContext.Provider value={true}>
+      {children}
+    </InertContentContext.Provider>
+  )
+}
 
 export function ContentHider({
   testID,
@@ -39,10 +56,12 @@ export function ContentHider({
   childContainerStyle?: StyleProp<ViewStyle>
   children?: React.ReactNode | ((props: {active: boolean}) => React.ReactNode)
 }) {
+  const inert = useContext(InertContentContext)
   const blur = modui?.blurs[0]
   if (!blur || (ignoreMute && isJustAMute(modui))) {
+    const inertProps = getInertProps(inert)
     return (
-      <View testID={testID} style={style}>
+      <View testID={testID} {...inertProps} style={[style, inertProps.style]}>
         {typeof children === 'function' ? children({active: false}) : children}
       </View>
     )
@@ -74,6 +93,7 @@ function ContentHiderActive({
   const t = useTheme()
   const {t: l} = useLingui()
   const {gtMobile} = useBreakpoints()
+  const inertProps = getInertProps(useContext(InertContentContext))
   const [override, setOverride] = useState(false)
   const control = useModerationDetailsDialogControl()
   const {labelDefs} = useLabelDefinitions()
@@ -248,7 +268,10 @@ function ContentHiderActive({
         </Button>
       )}
       {override && (
-        <Animated.View entering={native(FadeIn)} style={childContainerStyle}>
+        <Animated.View
+          entering={native(FadeIn)}
+          {...inertProps}
+          style={[childContainerStyle, inertProps.style]}>
           {children}
         </Animated.View>
       )}

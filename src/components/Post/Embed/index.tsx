@@ -2,11 +2,7 @@ import {useCallback, useMemo} from 'react'
 import {View} from 'react-native'
 import {type $Typed} from '@atproto/lex'
 import {AtUri} from '@atproto/syntax'
-import {
-  mergeModUIResults,
-  moderatePost,
-  moderateViewExternal,
-} from '@bsky/sdk/moderation'
+import {moderatePost} from '@bsky/sdk/moderation'
 import {RichText as RichTextAPI} from '@bsky/sdk/richtext'
 import {Trans} from '@lingui/react/macro'
 import {useQueryClient} from '@tanstack/react-query'
@@ -52,6 +48,7 @@ import {ExternalEmbed} from './ExternalEmbed'
 import {ModeratedFeedEmbed} from './FeedEmbed'
 import {ImageEmbed} from './ImageEmbed'
 import {ModeratedListEmbed} from './ListEmbed'
+import {moderateExternalCard} from './moderateExternalCard'
 import {PostPlaceholder as PostPlaceholderText} from './PostPlaceholder'
 import {type CommonProps, type EmbedProps, PostEmbedViewContext} from './types'
 import {VideoEmbed} from './VideoEmbed'
@@ -180,12 +177,9 @@ function MediaEmbed({
   }
 }
 
-/*
+/**
  * Renders rich external cards (AtCard, StandardSiteEmbed), respecting any
- * moderation labels attached to the `viewExternal` itself. The SDK's
- * `moderatePost` only covers post-level labels, so the external view's labels
- * produce their own decision, merged into the card's `ContentHider` alongside
- * the post-level media moderation.
+ * moderation labels attached to the `viewExternal` itself.
  */
 function ExternalCardEmbed({
   embed,
@@ -195,23 +189,17 @@ function ExternalCardEmbed({
   embed: EmbedType<'link'>
   Card: typeof AtCard | typeof StandardSiteEmbed
 }) {
-  const postModerationDecision = rest.moderation
   const moderationOpts = useModerationOpts()
   const external = embed.view.external
 
-  /*
-   * The card is both the "content" and the "media" of the embed, so merge
-   * the two contexts: label defs with `blurs: content` act on `contentView`,
-   * while defs with `blurs: media` act on `contentMedia`.
-   */
-  const moduis = [postModerationDecision?.ui('contentMedia')]
-  if (moderationOpts && external.labels?.length) {
-    const decision = moderateViewExternal(external, moderationOpts)
-    moduis.push(decision.ui('contentView'), decision.ui('contentMedia'))
-  }
-
   return (
-    <ContentHider modui={mergeModUIResults(...moduis)} activeStyle={[a.mt_sm]}>
+    <ContentHider
+      modui={moderateExternalCard({
+        external,
+        moderationOpts,
+        postModeration: rest.moderation,
+      })}
+      activeStyle={[a.mt_sm]}>
       <Card
         view={external}
         authorDid={getEmbedCreator(rest.post?.record, external.uri)}
