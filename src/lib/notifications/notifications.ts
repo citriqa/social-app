@@ -20,11 +20,11 @@ import {IS_DEV, IS_NATIVE} from '#/env'
 import {app} from '#/lexicons'
 
 /**
- * A resumed single-use account client paired with the account's service origin
- * and handle. Produced by `createTemporaryClientsAndResume` (session util) and
- * consumed by {@link unregisterPushToken}, which needs the service host to pick
- * the appview DID and the handle for a debug log line without reaching into the
- * session internals.
+ * A single-use account client paired with the account's service origin and
+ * handle. Produced by `signOutOnServer` (session util) for an account being
+ * signed out, and consumed by {@link unregisterPushToken}, which needs the
+ * service host to pick the appview DID and the handle for a debug log line
+ * without reaching into the session internals.
  */
 export type TemporaryPushClient = {
   client: Client
@@ -350,23 +350,32 @@ export async function unregisterPushToken(clients: TemporaryPushClient[]) {
   try {
     const token = await getPushToken()
     if (token) {
-      for (const {client, service, handle} of clients) {
-        await client.call(
-          app.bsky.notification.unregisterPush,
-          {
-            serviceDid: service.includes('staging')
-              ? PUBLIC_STAGING_APPVIEW_DID
-              : PUBLIC_APPVIEW_DID,
-            platform: Platform.OS,
-            token: token.data,
-            appId: 'xyz.blueskyweb.app',
-          },
-          {
-            service: NOTIF_SERVICE,
-          },
-        )
-        notyLogger.debug(`Push token unregistered for ${handle}`)
-      }
+      // Each account on its own, so that one failing doesn't stop the rest.
+      await Promise.all(
+        clients.map(async ({client, service, handle}) => {
+          try {
+            await client.call(
+              app.bsky.notification.unregisterPush,
+              {
+                serviceDid: service.includes('staging')
+                  ? PUBLIC_STAGING_APPVIEW_DID
+                  : PUBLIC_APPVIEW_DID,
+                platform: Platform.OS,
+                token: token.data,
+                appId: 'xyz.blueskyweb.app',
+              },
+              {
+                service: NOTIF_SERVICE,
+              },
+            )
+            notyLogger.debug(`Push token unregistered for ${handle}`)
+          } catch (error) {
+            notyLogger.debug('Failed to unregister push token', {
+              message: error,
+            })
+          }
+        }),
+      )
     } else {
       notyLogger.debug('Tried to unregister push token, but could not find one')
     }

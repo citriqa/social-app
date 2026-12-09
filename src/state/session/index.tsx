@@ -12,6 +12,7 @@ import {
 import {type Client} from '@atproto/lex'
 import {type SessionData} from '@atproto/lex-password-session'
 
+import {logger} from '#/lib/notifications/util'
 import * as persisted from '#/state/persisted'
 import {useCloseAllActiveElements} from '#/state/util'
 import {useGlobalDialogsControlContext} from '#/components/dialogs/Context'
@@ -48,6 +49,7 @@ import {
   redactState,
 } from './logging'
 import {hasSessionTokens} from './session-data'
+import {signOutOnServer} from './util'
 export type {SessionAccount} from '#/state/session/types'
 
 import {clearPersistedQueryStorage} from '#/lib/persisted-query-storage'
@@ -86,6 +88,13 @@ const ApiContext = createContext<SessionApiContext>({
   refreshSession: () => Promise.resolve(undefined),
 })
 ApiContext.displayName = 'SessionApiContext'
+
+/** Actions that sign accounts out, which are then signed out on the server. */
+const SIGN_OUT_ACTIONS: ReadonlySet<Action['type']> = new Set([
+  'logged-out-current-account',
+  'logged-out-every-account',
+  'removed-account',
+])
 
 class SessionStore {
   private state: State
@@ -188,6 +197,9 @@ class SessionStore {
         currentAccount:
           signedIn(currentDid) ?? signedIn(stored.currentAccount?.did),
       }
+      if (SIGN_OUT_ACTIONS.has(action.type)) {
+        this.signOutOnServer(stored.accounts, accounts)
+      }
       addSessionDebugLog({
         type: 'persisted:broadcast',
         data: redactPersistedSession(persistedData),
@@ -195,6 +207,29 @@ class SessionStore {
       void persisted.write('session', persistedData)
     }
     this.listeners.forEach(listener => listener())
+  }
+
+  /**
+   * Sign out on the server every account a write signs out: each one that
+   * was `stored` signed in and is not in the `merged` accounts written over
+   * it. These are the accounts and newest tokens every tab sees, which may
+   * include an account another tab added or a token it rotated that this tab
+   * has not heard of yet.
+   */
+  private signOutOnServer(stored: SessionAccount[], merged: SessionAccount[]) {
+    const dropped = stored.filter(
+      account =>
+        hasSessionTokens(account) &&
+        !merged.some(a => a.did === account.did && hasSessionTokens(a)),
+    )
+    if (!dropped.length) {
+      return
+    }
+    signOutOnServer(dropped, account => this.refreshes.generations(account))
+      .then(() => logger.debug('Signed out on server'))
+      .catch(err => {
+        logger.error('Failed to sign out on server', {error: err})
+      })
   }
 }
 

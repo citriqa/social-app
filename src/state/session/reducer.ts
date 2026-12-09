@@ -1,9 +1,6 @@
-import {unregisterPushToken} from '#/lib/notifications/notifications'
-import {logger} from '#/lib/notifications/util'
 import {wrapSessionReducerForLogging} from './logging'
 import {createPublicSessionBundle} from './session-core'
 import {type AtpSessionEvent, type SessionAccount} from './types'
-import {createTemporaryClientsAndResume} from './util'
 
 // Keep session internals outside the reducer's static view of a bundle.
 type OpaqueSessionBundle = {
@@ -205,23 +202,6 @@ let reducer = (state: State, action: Action): State => {
     }
     case 'removed-account': {
       const {accountDid} = action
-
-      // side effect
-      const account = state.accounts.find(a => a.did === accountDid)
-      if (account) {
-        createTemporaryClientsAndResume([account])
-          .then(clients => unregisterPushToken(clients))
-          .then(() =>
-            logger.debug('Push token unregistered', {did: accountDid}),
-          )
-          .catch(err => {
-            logger.error('Failed to unregister push token', {
-              did: accountDid,
-              error: err,
-            })
-          })
-      }
-
       return {
         accounts: state.accounts.filter(a => a.did !== accountDid),
         currentBundleState:
@@ -234,22 +214,6 @@ let reducer = (state: State, action: Action): State => {
     case 'logged-out-current-account': {
       const {currentBundleState} = state
       const accountDid = currentBundleState.did
-      // side effect
-      const account = state.accounts.find(a => a.did === accountDid)
-      if (account && accountDid) {
-        createTemporaryClientsAndResume([account])
-          .then(clients => unregisterPushToken(clients))
-          .then(() =>
-            logger.debug('Push token unregistered', {did: accountDid}),
-          )
-          .catch(err => {
-            logger.error('Failed to unregister push token', {
-              did: accountDid,
-              error: err,
-            })
-          })
-      }
-
       return {
         accounts: state.accounts.map(a =>
           a.did === accountDid
@@ -265,15 +229,6 @@ let reducer = (state: State, action: Action): State => {
       }
     }
     case 'logged-out-every-account': {
-      createTemporaryClientsAndResume(state.accounts)
-        .then(clients => unregisterPushToken(clients))
-        .then(() => logger.debug('Push token unregistered'))
-        .catch(err => {
-          logger.error('Failed to unregister push token', {
-            error: err,
-          })
-        })
-
       return {
         accounts: state.accounts.map(a => ({
           ...a,
