@@ -817,7 +817,11 @@ export const ComposePost = ({
         composerState,
         existingDraftId: composerState.draftId,
       })
-      composerDispatch({type: 'mark_saved', draftId: result.draftId})
+      composerDispatch({
+        type: 'mark_saved',
+        draftId: result.draftId,
+        localRefs: new Set(result.localRefPaths.keys()),
+      })
 
       // Fire draft:save metric
       const posts = composerState.thread.posts
@@ -865,7 +869,11 @@ export const ComposePost = ({
         composerState,
         existingDraftId: composerState.draftId,
       })
-      composerDispatch({type: 'mark_saved', draftId: result.draftId})
+      composerDispatch({
+        type: 'mark_saved',
+        draftId: result.draftId,
+        localRefs: new Set(result.localRefPaths.keys()),
+      })
       return {success: true}
     } catch (e) {
       setError(getDraftSaveError(e))

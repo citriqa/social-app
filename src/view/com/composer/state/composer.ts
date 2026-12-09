@@ -119,7 +119,7 @@ export type ComposerState = {
   isDirty: boolean
   /** Map of localId -> loaded media path/URL for the current draft. Used for re-saving without re-copying media. */
   loadedMediaMap?: Map<string, string>
-  /** Set of original localRef paths from the draft being edited. Used to identify orphaned media on save. */
+  /** localRef paths of the draft as last loaded or saved. Used to delete orphaned media on save and the draft's media after publishing. */
   originalLocalRefs?: Set<string>
 }
 
@@ -162,6 +162,8 @@ export type ComposerAction =
   | {
       type: 'mark_saved'
       draftId: string
+      /** The localRef paths the saved draft now references. */
+      localRefs: Set<string>
     }
 
 /**
@@ -347,6 +349,12 @@ export function composerReducer(
         ...state,
         isDirty: false,
         draftId: action.draftId,
+        /*
+         * The saved draft now owns exactly these media files. Recording them
+         * lets the next save delete copies it no longer references, and lets
+         * publishing delete the draft along with its media.
+         */
+        originalLocalRefs: action.localRefs,
       }
     }
   }
