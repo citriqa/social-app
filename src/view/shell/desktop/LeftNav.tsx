@@ -35,7 +35,7 @@ import {useFetchHandle} from '#/state/queries/handle'
 import {useUnreadMessageCount} from '#/state/queries/messages/list-conversations'
 import {useModerationInboxUnreadCountQuery} from '#/state/queries/moderation-inbox'
 import {useUnreadNotifications} from '#/state/queries/notifications/unread'
-import {useProfilesQuery} from '#/state/queries/profile'
+import {useSignedInAccountProfiles} from '#/state/queries/profile'
 import {type SessionAccount, useSession, useSessionApi} from '#/state/session'
 import {useLoggedOutViewControls} from '#/state/shell/logged-out'
 import {useCloseAllActiveElements} from '#/state/util'
@@ -138,27 +138,24 @@ const LEFT_NAV_PWI_WIDTH = 245
 function ProfileCard({minimal}: {minimal: boolean}) {
   const {currentAccount, accounts} = useSession()
   const {logoutEveryAccount} = useSessionApi()
-  const {isLoading, data} = useProfilesQuery({
-    handles: accounts.map(acc => acc.did),
-  })
-  const profiles = data?.profiles
+  const {currentProfile: profile, getOtherProfile} =
+    useSignedInAccountProfiles()
   const signOutPromptControl = Prompt.usePromptControl()
   const {t: l} = useLingui()
   const t = useTheme()
 
-  const profile = profiles?.find(p => p.did === currentAccount!.did)
   const otherAccounts = accounts
     .filter(acc => acc.did !== currentAccount!.did)
     .map(account => ({
       account,
-      profile: profiles?.find(p => p.did === account.did),
+      profile: getOtherProfile(account.did),
     }))
 
   const {isActive: live} = useActorStatus(profile)
 
   return (
     <View style={[a.pb_md, !minimal && [a.w_full, a.align_start]]}>
-      {!isLoading && profile ? (
+      {profile ? (
         <Menu.Root>
           <Menu.Trigger label={l`Switch accounts`}>
             {({props, state, control}) => {

@@ -24,7 +24,7 @@ import {clearStorage} from '#/state/persisted'
 import {useModerationOpts} from '#/state/preferences/moderation-opts'
 import {useDeleteActorDeclaration} from '#/state/queries/messages/actor-declaration'
 import {useModerationInboxUnreadCountQuery} from '#/state/queries/moderation-inbox'
-import {useProfileQuery, useProfilesQuery} from '#/state/queries/profile'
+import {useSignedInAccountProfiles} from '#/state/queries/profile'
 import {
   type SessionAccount,
   usePdsClient,
@@ -39,7 +39,7 @@ import {GrowthbookDialog} from '#/screens/Settings/components/GrowthbookDialog'
 import * as SettingsList from '#/screens/Settings/components/SettingsList'
 import {atoms as a, tokens, useBreakpoints, useTheme} from '#/alf'
 import {AgeAssuranceDismissibleNotice} from '#/components/ageAssurance/AgeAssuranceDismissibleNotice'
-import {AvatarStackWithFetch} from '#/components/AvatarStack'
+import {AvatarStack} from '#/components/AvatarStack'
 import {Button, ButtonText} from '#/components/Button'
 import {useIsFindContactsFeatureEnabledBasedOnGeolocation} from '#/components/contacts/country-allowlist'
 import {useDialogControl} from '#/components/Dialog'
@@ -90,12 +90,13 @@ export function SettingsScreen({}: Props) {
   const {accounts, currentAccount} = useSession()
   const switchAccountControl = useDialogControl()
   const signOutPromptControl = Prompt.usePromptControl()
-  const {data: profile} = useProfileQuery({did: currentAccount?.did})
-  const {data: otherProfiles} = useProfilesQuery({
-    handles: accounts
-      .filter(acc => acc.did !== currentAccount?.did)
-      .map(acc => acc.handle),
-  })
+  const {
+    currentProfile: profile,
+    getOtherProfile,
+    otherProfilesError,
+  } = useSignedInAccountProfiles()
+  const otherAccounts = accounts.filter(acc => acc.did !== currentAccount?.did)
+  const stackedDids = otherAccounts.slice(0, 5).map(acc => acc.did)
   const {pendingDid, onPressSwitchAccount} = useAccountSwitcher()
   const [showAccounts, setShowAccounts] = useState(false)
   const [showDevOptions, setShowDevOptions] = useState(false)
@@ -148,33 +149,29 @@ export function SettingsScreen({}: Props) {
                 </SettingsList.ItemText>
                 {showAccounts ? (
                   <SettingsList.ItemIcon icon={ChevronUpIcon} size="md" />
-                ) : (
-                  <AvatarStackWithFetch
-                    profiles={accounts
-                      .map(acc => acc.did)
-                      .filter(did => did !== currentAccount?.did)
-                      .slice(0, 5)}
+                ) : otherProfilesError ? null : (
+                  <AvatarStack
+                    numPending={stackedDids.length}
+                    profiles={stackedDids
+                      .map(getOtherProfile)
+                      .filter(p => p !== undefined)}
                   />
                 )}
               </SettingsList.PressableItem>
               {showAccounts && (
                 <>
                   <SettingsList.Divider />
-                  {accounts
-                    .filter(acc => acc.did !== currentAccount?.did)
-                    .map(account => (
-                      <AccountRow
-                        key={account.did}
-                        account={account}
-                        profile={otherProfiles?.profiles?.find(
-                          p => p.did === account.did,
-                        )}
-                        pendingDid={pendingDid}
-                        onPressSwitchAccount={(account, logContext) =>
-                          void onPressSwitchAccount(account, logContext)
-                        }
-                      />
-                    ))}
+                  {otherAccounts.map(account => (
+                    <AccountRow
+                      key={account.did}
+                      account={account}
+                      profile={getOtherProfile(account.did)}
+                      pendingDid={pendingDid}
+                      onPressSwitchAccount={(account, logContext) =>
+                        void onPressSwitchAccount(account, logContext)
+                      }
+                    />
+                  ))}
                   <AddAccountRow />
                 </>
               )}
