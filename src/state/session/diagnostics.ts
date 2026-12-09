@@ -10,6 +10,11 @@ export type SessionFailureContext = {
   matchesCurrentSnapshot?: boolean
   /** Native persisted state is an in-memory cache, not a confirmed disk read. */
   matchesPersistedSnapshot?: boolean
+  /**
+   * Why the session was dropped, when it was not a rejected refresh. A refresh
+   * answered with another account's session is reported as `did-mismatch`.
+   */
+  reason?: 'did-mismatch'
 }
 
 const states = new WeakMap<object, DiagnosticState>()
@@ -71,6 +76,7 @@ export function reportSessionFailure(
       phase: context.phase,
       matchesCurrentSnapshot: context.matchesCurrentSnapshot,
       matchesPersistedSnapshot: context.matchesPersistedSnapshot,
+      reason: context.reason,
       status: state.status,
     }
     Sentry.withScope(scope => {
@@ -103,10 +109,15 @@ export function reportSessionFailure(
               phase: event.extra?.phase,
               matchesCurrentSnapshot: event.extra?.matchesCurrentSnapshot,
               matchesPersistedSnapshot: event.extra?.matchesPersistedSnapshot,
+              reason: event.extra?.reason,
               status: event.extra?.status,
             },
           }))
-          scope.setFingerprint(['session-authentication-lost', extra.phase])
+          scope.setFingerprint([
+            'session-authentication-lost',
+            extra.phase,
+            ...(extra.reason ? [extra.reason] : []),
+          ])
           scope.setTags({
             session_diagnostic: 'true',
             session_phase: extra.phase,

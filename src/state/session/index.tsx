@@ -286,6 +286,19 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
         }
       }
 
+      /*
+       * The reducer refuses a refreshed session for another account and logs
+       * the current one out. Report that, without the foreign session's data.
+       */
+      if (
+        sessionEvent === 'update' &&
+        sessionData &&
+        sessionData.did !== accountDid &&
+        store.getState().currentBundleState.bundle === bundle
+      ) {
+        reportSessionFailure(bundle, {phase: 'active', reason: 'did-mismatch'})
+      }
+
       // Only the current bundle may report that its session was dropped.
       if (
         sessionEvent === 'expired' &&
@@ -564,19 +577,17 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
      * holding a disposed bundle, whose clients dispatch through a disabled
      * fetch.
      */
-    const bundle = store.getState().currentBundleState
-      .bundle as unknown as SessionBundle
+    const {bundle, did} = store.getState().currentBundleState
     const signal = cancelPendingTask()
     /* getSession targets the PDS; only the persisted account fields are patched. */
-    const data = await bundle.pdsClient.call(com.atproto.server.getSession, {})
-    if (signal.aborted) return
+    const data = await (bundle as unknown as SessionBundle).pdsClient.call(
+      com.atproto.server.getSession,
+      {},
+    )
+    // A response for another account must not patch that account's entry.
+    if (signal.aborted || data.did !== did) return
     store.dispatch({
       type: 'partial-refresh-session',
-      /*
-       * Read the did off the response rather than the session: the bundle may
-       * have been disposed while the request was in flight, and the live
-       * getters throw in that state.
-       */
       accountDid: data.did,
       patch: {
         emailConfirmed: data.emailConfirmed,

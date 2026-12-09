@@ -79,7 +79,17 @@ export function getInitialState(persistedAccounts: SessionAccount[]): State {
 let reducer = (state: State, action: Action): State => {
   switch (action.type) {
     case 'received-session-event': {
-      const {bundle, accountDid, refreshedAccount, sessionEvent} = action
+      const {bundle, accountDid, sessionEvent} = action
+      /*
+       * The refreshed account is built from the server's response, and nothing
+       * upstream checks that it names the account that refreshed. A session for
+       * another DID must not replace this account's entry, and the session that
+       * produced it can't be trusted either, so treat it like an expiry.
+       */
+      const refreshedAccount =
+        action.refreshedAccount?.did === accountDid
+          ? action.refreshedAccount
+          : undefined
       if (bundle !== state.currentBundleState.bundle) {
         /*
          * Stale bundles must neither log out the current account nor restore

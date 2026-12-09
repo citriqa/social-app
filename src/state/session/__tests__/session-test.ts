@@ -1347,6 +1347,54 @@ describe('session', () => {
     expect(state.currentBundleState.did).toBe('alice-did')
   })
 
+  it('refuses a refreshed session for a different did', () => {
+    let state = getInitialState([])
+
+    const aliceBundle = makeBundle('https://alice.com')
+    state = run(state, [
+      {
+        type: 'switched-to-account',
+        newBundle: aliceBundle,
+        newAccount: makeAccount('https://alice.com', {
+          active: true,
+          did: 'alice-did',
+          handle: 'alice.test',
+          accessJwt: 'alice-access-jwt-1',
+          refreshJwt: 'alice-refresh-jwt-1',
+        }),
+      },
+    ])
+
+    /*
+     * The refresh response names another account. Storing it under Alice's
+     * entry would rename and repoint her stored account.
+     */
+    state = run(state, [
+      {
+        type: 'received-session-event',
+        accountDid: 'alice-did',
+        bundle: aliceBundle,
+        refreshedAccount: makeAccount('https://evil.com', {
+          active: true,
+          did: 'mallory-did',
+          handle: 'mallory.test',
+          accessJwt: 'mallory-access-jwt-1',
+          refreshJwt: 'mallory-refresh-jwt-1',
+        }),
+        sessionEvent: 'update',
+      },
+    ])
+    expect(state.accounts.length).toBe(1)
+    expect(state.accounts[0].did).toBe('alice-did')
+    expect(state.accounts[0].handle).toBe('alice.test')
+    expect(state.accounts[0].service).toBe('https://alice.com/')
+    // The session can no longer be trusted, so it is logged out.
+    expect(state.accounts[0].accessJwt).toBe(undefined)
+    expect(state.accounts[0].refreshJwt).toBe(undefined)
+    expect(state.currentBundleState.did).toBe(undefined)
+    expect(state.needsPersist).toBe(true)
+  })
+
   it('ignores updates from a removed bundle', () => {
     let state = getInitialState([])
 

@@ -180,6 +180,22 @@ export function makeSessionHooks({
       return diagnostics.fetch(input, init)
     },
     onUpdated(data) {
+      /*
+       * A refresh answered with another account's session. PasswordSession
+       * adopts it once this hook returns, and retries the request that wanted
+       * the refresh with its access token, so the session is killed now: no
+       * request may go out as the other account. The 'update' is still
+       * dispatched for the owner to refuse.
+       */
+      if (data.did !== this.session.did) {
+        killed = true
+        if (!armed) {
+          reportSessionFailure(diagnostics, {
+            phase: 'initialization',
+            reason: 'did-mismatch',
+          })
+        }
+      }
       dispatch('update', data)
     },
     onDeleted(data) {
@@ -282,6 +298,17 @@ export async function finishPreparation<T>(
 }
 
 /**
+ * Refuse a session that a refresh answered with another account's session:
+ * `PasswordSession` adopts whatever the server returns, and a resumed account
+ * must never turn into another one.
+ */
+function assertSessionDid(session: PasswordSession, did: string) {
+  if (session.session.did !== did) {
+    throw new Error('The session was resumed as another account')
+  }
+}
+
+/**
  * Resume a stored account into a {@link SessionBundle}. Expired sessions take a
  * network resume; still-valid stored tokens take a synchronous no-network fast
  * path. Hooks are armed only after the prepare tail resolves.
@@ -317,6 +344,8 @@ export async function createSessionBundleAndResume(
     // Sync fast path: trust the stored tokens, no network.
     session = new PasswordSession(sessionData, hooks)
   }
+  // A session resumed as another account was already killed by its hooks.
+  assertSessionDid(session, storedAccount.did)
 
   bundle = buildBundle(session, storedAccount.pdsUrl)
   registerBundleKillSwitch(bundle, hooks.kill)
@@ -338,12 +367,16 @@ export async function createSessionBundleAndResume(
   const account = await finishPreparation(
     bundle,
     Promise.all([gates, aa]),
-    () =>
-      sessionDataToSessionAccount(
-        session.session,
-        session.session.service,
-        storedAccount.pdsUrl,
-      ) ?? storedAccount,
+    () => {
+      assertSessionDid(session, storedAccount.did)
+      return (
+        sessionDataToSessionAccount(
+          session.session,
+          session.session.service,
+          storedAccount.pdsUrl,
+        ) ?? storedAccount
+      )
+    },
   )
   hooks.arm()
   return {account, bundle}

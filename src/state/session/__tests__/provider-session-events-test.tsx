@@ -94,6 +94,13 @@ jest.mock('#/state/events', () => ({
   emitNetworkLost: () => {},
 }))
 
+const mockReportSessionFailure = jest.fn()
+jest.mock('../diagnostics', () => ({
+  ...jest.requireActual<object>('../diagnostics'),
+  reportSessionFailure: (...args: unknown[]) =>
+    mockReportSessionFailure(...args),
+}))
+
 /*
  * The factories are stubbed so a test controls exactly what each one returns
  * and when. `createSessionBundleFromStoredAccount` is stubbed faithfully rather
@@ -288,6 +295,7 @@ beforeEach(() => {
   mockRebuild.mockClear()
   mockDisposeBundle.mockReset()
   mockEmitSessionDropped.mockReset()
+  mockReportSessionFailure.mockReset()
 })
 
 /*
@@ -671,5 +679,56 @@ describe('cross-tab sync', () => {
 
       expect(mockResume).toHaveBeenCalledTimes(1)
     })
+  })
+})
+
+describe('refresh answered with another account', () => {
+  it('logs out and reports it', async () => {
+    const account = makeAccount()
+    const bundle = makeBundle(account)
+    const {onSessionChange, hasSession} = await renderLoggedIn(account, bundle)
+
+    act(() => {
+      onSessionChange(bundle as unknown as SessionBundle, DID, 'update', {
+        ...refreshedData('refresh-jwt-2'),
+        did: 'did:plc:mallory',
+      })
+    })
+
+    expect(hasSession()).toBe(false)
+    expect(mockReportSessionFailure).toHaveBeenCalledTimes(1)
+    expect(mockReportSessionFailure).toHaveBeenCalledWith(bundle, {
+      phase: 'active',
+      reason: 'did-mismatch',
+    })
+  })
+})
+
+describe('partial refresh answered with another account', () => {
+  it('does not patch that account', async () => {
+    const mallory = makeNamedAccount('mallory', {emailConfirmed: false})
+    mockPersisted.session = {accounts: [mallory], currentAccount: undefined}
+    mockPersisted.latest = mockPersisted.session
+    const account = makeAccount()
+    const bundle = Object.assign(makeBundle(account), {
+      pdsClient: {
+        call: () =>
+          Promise.resolve({
+            did: mallory.did,
+            handle: mallory.handle,
+            emailConfirmed: true,
+          }),
+      },
+    })
+    const {api} = await renderLoggedIn(account, bundle)
+
+    await act(async () => {
+      await api.partialRefreshSession()
+    })
+
+    const written = mockPersistedWrites[mockPersistedWrites.length - 1]
+    expect(
+      written.accounts.find(a => a.did === mallory.did)?.emailConfirmed,
+    ).toBe(false)
   })
 })

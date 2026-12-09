@@ -106,11 +106,13 @@ import {
   asFetch,
   DID,
   HANDLE,
+  json,
   makeAccount,
   makeDidDoc,
   makeMockFetch,
   PDS_HOST as PDS_URL,
   SERVICE,
+  urlsOf,
 } from './mock-fetch'
 
 function synthDidDoc(
@@ -405,13 +407,13 @@ describe('createSessionBundleFromStoredAccount', () => {
 
 describe('makeSessionHooks arm-latch + event mapping', () => {
   /*
-   * The hooks read neither `this` (the PasswordSession) nor their data
-   * argument, so we invoke them with empty stand-ins cast to the declared
-   * parameter types. This keeps the test focused on the arm-latch + event
-   * mapping.
+   * Of the session (`this`), the hooks only read its data, to compare its DID
+   * with that of their data argument, so we invoke them with a stand-in
+   * holding just that, cast to the declared type. This keeps the test focused
+   * on the arm-latch + event mapping.
    */
-  const fakeSession = {} as PasswordSession
-  const fakeData = {} as SessionData
+  const fakeData = sessionAccountToSessionData(makeAccount())
+  const fakeSession = {session: fakeData} as PasswordSession
 
   function setup() {
     const onSessionChange =
@@ -984,6 +986,54 @@ describe('a session destroyed or rejected during preparation', () => {
     await expect(bundle.session.fetchHandler('/xrpc/test', {})).rejects.toThrow(
       'session disposed',
     )
+  })
+})
+
+/*
+ * `PasswordSession` adopts whatever a refresh returns, including a session for
+ * another account. Such a session must not send another request.
+ */
+describe('a refresh answered with another account', () => {
+  const malloryRefresh = () =>
+    json({
+      accessJwt: 'mallory-access-jwt',
+      refreshJwt: 'mallory-refresh-jwt',
+      handle: 'mallory.test',
+      did: 'did:plc:mallory',
+      email: 'mallory@example.com',
+      emailConfirmed: true,
+      didDoc: makeDidDoc(PDS_URL, 'did:plc:mallory'),
+      active: true,
+    })
+
+  it('kills the session before it retries a request as that account', async () => {
+    const fetchMock = makeMockFetch({
+      'com.atproto.server.refreshSession': malloryRefresh,
+      'com.atproto.server.getSession': () =>
+        json({error: 'ExpiredToken', message: 'Token expired'}, 400),
+    })
+
+    await withFreshFactory(asFetch(fetchMock), async core => {
+      const hooks = core.makeSessionHooks({
+        onSessionChange: jest.fn(),
+        getBundle: () => ({}) as SessionBundle,
+        getDid: () => DID,
+      })
+      const session = new PasswordSession(
+        sessionAccountToSessionData(makeAccount()),
+        hooks,
+      )
+      await session
+        .fetchHandler('/xrpc/com.atproto.server.getSession', {})
+        .catch(() => {})
+    })
+
+    // Only the first attempt: the retry would carry Mallory's access token.
+    expect(
+      urlsOf(fetchMock).filter(url =>
+        url.endsWith('/xrpc/com.atproto.server.getSession'),
+      ),
+    ).toHaveLength(1)
   })
 })
 
