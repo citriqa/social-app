@@ -13,6 +13,7 @@ import {useGetAccountClients, useSession} from '#/state/session'
 import {useOtherAccountDid} from '#/state/session/useOtherAccountDid'
 import {ageAssuranceForAccountQueryOptions} from '#/ageAssurance/state'
 import {applyAgeAssuranceToModerationPrefs} from '#/ageAssurance/util'
+import {type app} from '#/lexicons'
 import {
   accountPreferencesQueryOptions,
   getMyLabelerDids,
@@ -27,14 +28,46 @@ export const moderationOptsContext = createContext<ModerationOpts | undefined>(
 moderationOptsContext.displayName = 'ModerationOptsContext'
 
 /**
- * Replaces the viewer's moderation settings for everything below it. Used by
- * the moderation playground (`DebugMod`) to render content under made-up
- * settings.
+ * Moderation settings being read asynchronously: a {@link Loadable} whose
+ * failed read can be retried, and which, once ready, can name the labelers
+ * whose label definitions it holds.
+ */
+export type ModerationOptsLoadable =
+  | Exclude<Loadable<ModerationOpts>, {status: 'error' | 'ready'}>
+  | (Extract<Loadable<ModerationOpts>, {status: 'error'}> & {
+      retry: () => void
+    })
+  | (Extract<Loadable<ModerationOpts>, {status: 'ready'}> & {
+      /**
+       * The labelers whose label definitions `value` holds, for naming them.
+       * Unset, `useLabelDefinitions` gives the current account's.
+       */
+      labelers?: app.bsky.labeler.defs.LabelerViewDetailed[]
+    })
+
+/**
+ * Replaces the viewer's moderation settings for everything below it: in the
+ * moderation playground (`DebugMod`), with made-up settings, and in the
+ * composer, with those of the account posting (see
+ * `PostingAccountViewProvider`). Until they are ready,
+ * {@link useModerationOpts} gives no settings rather than falling back to the
+ * current account's, and content that would be moderated with them is held
+ * back by `ModerationOptsGate`. If they fail to load, whoever provides them
+ * offers the retry, once (the composer's `PostingModerationOptsNotice`).
  */
 export const moderationOptsOverrideContext = createContext<
-  ModerationOpts | undefined
+  ModerationOptsLoadable | undefined
 >(undefined)
 moderationOptsOverrideContext.displayName = 'ModerationOptsOverrideContext'
+
+/**
+ * The nearest moderation settings override, if any, in whatever state it is
+ * in. Consumers that would otherwise show content unmoderated while
+ * {@link useModerationOpts} gives nothing use this to hold it back instead.
+ */
+export function useModerationOptsOverride() {
+  return useContext(moderationOptsOverrideContext)
+}
 
 /**
  * The viewer's moderation settings, or the nearest override. The override is
@@ -44,7 +77,22 @@ moderationOptsOverrideContext.displayName = 'ModerationOptsOverrideContext'
 export function useModerationOpts() {
   const override = useContext(moderationOptsOverrideContext)
   const moderationOpts = useContext(moderationOptsContext)
-  return override ?? moderationOpts
+  if (override) {
+    return override.status === 'ready' ? override.value : undefined
+  }
+  return moderationOpts
+}
+
+/**
+ * Whether content moderated with {@link useModerationOpts} can be shown: once
+ * the settings are ready, or once an override failed to load, so that the
+ * content's `ModerationOptsGate` says why it is hidden. Previews that would
+ * otherwise show their content unmoderated wait for this.
+ */
+export function useIsModerationOptsSettled() {
+  const override = useContext(moderationOptsOverrideContext)
+  const moderationOpts = useModerationOpts()
+  return !!moderationOpts || override?.status === 'error'
 }
 
 export function Provider({children}: React.PropsWithChildren<{}>) {
@@ -120,7 +168,7 @@ function buildModerationOpts({
 export function useModerationOptsForAccount(
   /** The account to read as. See `getOtherAccountDid`. */
   did: DidString,
-): Loadable<ModerationOpts> {
+): ModerationOptsLoadable {
   const otherAccountDid = useOtherAccountDid(did)
   const currentOpts = useModerationOpts()
   const hiddenPosts = useHiddenPosts()
@@ -142,15 +190,30 @@ export function useModerationOptsForAccount(
       ? {status: 'ready', value: currentOpts}
       : {status: 'loading'}
   }
-  const error = preferences.error ?? ageAssurance.error ?? labelers.error
-  if (error) {
-    return {status: 'error', error}
+  /*
+   * A failed read being retried counts as loading, so a retry shows progress
+   * rather than the failure it is replacing.
+   */
+  const failed = [preferences, ageAssurance, labelers].filter(
+    query => query.error && !query.isFetching,
+  )
+  if (failed.length) {
+    return {
+      status: 'error',
+      error: failed[0].error,
+      retry: () => {
+        for (const query of failed) {
+          void query.refetch()
+        }
+      },
+    }
   }
   if (!preferences.data || !ageAssurance.data || !labelers.data) {
     return {status: 'loading'}
   }
   return {
     status: 'ready',
+    labelers: labelers.data,
     value: buildAccountModerationOpts({
       did,
       preferences: preferences.data,

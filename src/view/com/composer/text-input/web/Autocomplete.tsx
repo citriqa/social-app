@@ -16,6 +16,10 @@ import {atoms as a, useTheme} from '#/alf'
 import * as ProfileCard from '#/components/ProfileCard'
 import {Text} from '#/components/Typography'
 import {type app} from '#/lexicons'
+import {
+  MAX_SUGGESTIONS,
+  useRefreshableSuggestions,
+} from './useRefreshableSuggestions'
 
 interface MentionListRef {
   onKeyDown: (props: SuggestionKeyDownProps) => boolean
@@ -23,6 +27,11 @@ interface MentionListRef {
 
 export interface AutocompleteRef {
   maybeClose: () => boolean
+  /**
+   * Searches again for what the open popup shows, if one is open, as when the
+   * account suggestions are read as changes.
+   */
+  refresh: () => void
 }
 
 export function createSuggestion({
@@ -35,7 +44,7 @@ export function createSuggestion({
   return {
     async items({query}) {
       const suggestions = await autocomplete({query})
-      return suggestions.slice(0, 8)
+      return suggestions.slice(0, MAX_SUGGESTIONS)
     },
 
     render: () => {
@@ -50,7 +59,7 @@ export function createSuggestion({
       return {
         onStart: props => {
           component = new ReactRenderer(MentionList, {
-            props: {...props, autocompleteRef, hide},
+            props: {...props, autocomplete, autocompleteRef, hide},
             editor: props.editor,
           })
 
@@ -101,14 +110,24 @@ export function createSuggestion({
 
 const MentionList = forwardRef<
   MentionListRef,
-  SuggestionProps & {
+  SuggestionProps<app.bsky.actor.defs.ProfileViewBasic> & {
+    autocomplete: ActorAutocompleteFn
     autocompleteRef: React.Ref<AutocompleteRef>
     hide: () => void
   }
->(function MentionListImpl({items, command, hide, autocompleteRef}, ref) {
+>(function MentionListImpl(
+  {items: editorItems, query, command, hide, autocomplete, autocompleteRef},
+  ref,
+) {
   const [selectedIndex, setSelectedIndex] = useState(0)
   const t = useTheme()
   const moderationOpts = useModerationOpts()
+  const {suggestions, refresh} = useRefreshableSuggestions({
+    items: editorItems,
+    query,
+    autocomplete,
+  })
+  const items = suggestions ?? []
 
   const selectItem = (index: number) => {
     const item = items[index]
@@ -137,6 +156,7 @@ const MentionList = forwardRef<
       hide()
       return true
     },
+    refresh,
   }))
 
   useImperativeHandle(ref, () => ({
@@ -165,7 +185,7 @@ const MentionList = forwardRef<
     },
   }))
 
-  if (!moderationOpts) return null
+  if (!moderationOpts || !suggestions) return null
 
   return (
     <div className="items">

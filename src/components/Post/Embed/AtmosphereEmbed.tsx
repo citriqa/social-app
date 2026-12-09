@@ -18,6 +18,7 @@ import {Document} from '#/components/atmosphere/StandardSite/Document'
 import {PublicationCard} from '#/components/atmosphere/StandardSite/PublicationCard'
 import {withPostLinkThumb} from '#/components/atmosphere/StandardSite/utils'
 import {ContentHider} from '#/components/moderation/ContentHider'
+import {ModerationOptsGate} from '#/components/moderation/ModerationOptsGate'
 import {app} from '#/lexicons'
 import * as bsky from '#/types/bsky'
 import {type CommonProps} from './types'
@@ -86,22 +87,24 @@ export function AtmosphereEmbed({
   )
 
   return (
-    <ContentHider modui={modui} activeStyle={[a.mt_sm]}>
-      {/*
-       * Only parts of the card are interactive, so keep presses on the rest
-       * of it from opening the parent post.
-       */}
-      <EventStopper
-        onKeyDown={false}
-        style={[a.mt_sm, web({cursor: 'default'}), style]}>
-        {content.type === 'article' ? (
-          <Document view={content.view} onPressCallback={onOpen} />
-        ) : content.type === 'publication' ? (
-          <PublicationCard view={content.view} onPressCallback={onOpen} />
-        ) : (
-          <PhotoCard view={content.view} onPressCallback={onOpen} />
-        )}
-      </EventStopper>
-    </ContentHider>
+    <ModerationOptsGate style={[a.mt_sm, style]}>
+      <ContentHider modui={modui} activeStyle={[a.mt_sm]}>
+        {/*
+         * Only parts of the card are interactive, so keep presses on the rest
+         * of it from opening the parent post.
+         */}
+        <EventStopper
+          onKeyDown={false}
+          style={[a.mt_sm, web({cursor: 'default'}), style]}>
+          {content.type === 'article' ? (
+            <Document view={content.view} onPressCallback={onOpen} />
+          ) : content.type === 'publication' ? (
+            <PublicationCard view={content.view} onPressCallback={onOpen} />
+          ) : (
+            <PhotoCard view={content.view} onPressCallback={onOpen} />
+          )}
+        </EventStopper>
+      </ContentHider>
+    </ModerationOptsGate>
   )
 }

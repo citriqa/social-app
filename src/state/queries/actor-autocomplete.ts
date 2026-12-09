@@ -11,7 +11,10 @@ import {createViewerQueryKey, getQueryViewer} from '#/state/queries/util'
 import {useAppviewClient, useGetAccountClients} from '#/state/session'
 import {useOtherAccountDid} from '#/state/session/useOtherAccountDid'
 import {app} from '#/lexicons'
-import {useModerationOpts} from '../preferences/moderation-opts'
+import {
+  useModerationOpts,
+  useModerationOptsOverride,
+} from '../preferences/moderation-opts'
 import {DEFAULT_LOGGED_OUT_PREFERENCES} from './preferences'
 
 const DEFAULT_MOD_OPTS = {
@@ -72,7 +75,7 @@ export function useActorAutocompleteQuery(
     accountDid?: DidString
   } = {},
 ) {
-  const moderationOpts = useModerationOpts()
+  const moderationOpts = useSuggestionModerationOpts()
   const {otherAccountDid, queryKey, search} =
     useSearchActorsTypeahead(accountDid)
 
@@ -91,11 +94,9 @@ export function useActorAutocompleteQuery(
     },
     select: useCallback(
       (data: app.bsky.actor.defs.ProfileViewBasic[]) => {
-        return computeSuggestions({
-          q: prefix,
-          searched: data,
-          moderationOpts: moderationOpts || DEFAULT_MOD_OPTS,
-        })
+        return moderationOpts
+          ? computeSuggestions({q: prefix, searched: data, moderationOpts})
+          : []
       },
       [prefix, moderationOpts],
     ),
@@ -130,7 +131,7 @@ export function useActorAutocompleteFn({
   accountDid?: DidString
 } = {}) {
   const queryClient = useQueryClient()
-  const moderationOpts = useModerationOpts()
+  const moderationOpts = useSuggestionModerationOpts()
   const {otherAccountDid, queryKey, search} =
     useSearchActorsTypeahead(accountDid)
 
@@ -143,6 +144,9 @@ export function useActorAutocompleteFn({
       query: string
       limit?: number
     }): Promise<app.bsky.actor.defs.ProfileViewBasic[]> => {
+      if (!moderationOpts) {
+        return []
+      }
       const query = rawQuery.toLowerCase()
       let res
       if (query) {
@@ -170,11 +174,26 @@ export function useActorAutocompleteFn({
       return computeSuggestions({
         q: query,
         searched: res?.actors,
-        moderationOpts: moderationOpts || DEFAULT_MOD_OPTS,
+        moderationOpts,
       })
     },
   )
   return autocomplete
+}
+
+/**
+ * The settings suggestions are moderated with. Before the viewer's own are
+ * loaded, the logged-out defaults stand in. Under an override that is not
+ * ready, such as the composer's for another account, there are none: nothing
+ * is suggested until the override's own settings are known.
+ */
+function useSuggestionModerationOpts(): ModerationOpts | undefined {
+  const moderationOpts = useModerationOpts()
+  const override = useModerationOptsOverride()
+  if (override && override.status !== 'ready') {
+    return undefined
+  }
+  return moderationOpts || DEFAULT_MOD_OPTS
 }
 
 function computeSuggestions({

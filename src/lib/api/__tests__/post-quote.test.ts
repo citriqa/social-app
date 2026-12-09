@@ -75,7 +75,7 @@ function thread(
 type QuotedView = {
   viewer?: {embeddingDisabled?: boolean}
   author: {
-    viewer?: {blocking?: string; blockedBy?: boolean}
+    viewer?: {blocking?: string; blockedBy?: boolean; blockingByList?: object}
   }
 }
 
@@ -99,10 +99,10 @@ function getPostsReturning(quoted: QuotedView | undefined) {
 }
 
 /**
- * Publishes a quote, as an account whose view of the quoted post is given
- * (undefined if it can't see it).
+ * Publishes a quote as Bob, whose view of the quoted post is given (undefined
+ * if he can't see it).
  */
-function quote(
+function quoteAsBob(
   quoted: QuotedView | undefined,
   queryClient = new QueryClient(),
   threadToPost = thread(),
@@ -114,11 +114,12 @@ function quote(
     result: post(queryClient, {
       thread: threadToPost,
       clients: {
-        did: 'did:plc:alice',
-        appviewClient: {call: appviewCall, did: 'did:plc:alice'} as never,
+        did: 'did:plc:bob',
+        appviewClient: {call: appviewCall, did: 'did:plc:bob'} as never,
         chatClient: {} as never,
-        pdsClient: {call: pdsCall, assertDid: 'did:plc:alice'} as never,
+        pdsClient: {call: pdsCall, assertDid: 'did:plc:bob'} as never,
       },
+      currentAccountDid: 'did:plc:alice',
     }),
   }
 }
@@ -127,15 +128,19 @@ describe('post, quoting', () => {
   it.each([
     ['the author blocks the posting account', {blockedBy: true}],
     ['the posting account blocks the author', {blocking: 'at://block'}],
+    [
+      'the posting account blocks the author through a list',
+      {blockingByList: {}},
+    ],
   ])('refuses a quote when %s', async (_, authorViewer) => {
-    const {result, pdsCall} = quote({author: {viewer: authorViewer}})
+    const {result, pdsCall} = quoteAsBob({author: {viewer: authorViewer}})
 
     await expect(result).rejects.toBeInstanceOf(QuoteNotAllowedError)
     expect(pdsCall).not.toHaveBeenCalled()
   })
 
   it('refuses a quote of a post the posting account can’t see', async () => {
-    const {result, pdsCall} = quote(undefined)
+    const {result, pdsCall} = quoteAsBob(undefined)
 
     await expect(result).rejects.toBeInstanceOf(PostNotFoundError)
     expect(pdsCall).not.toHaveBeenCalled()
@@ -158,7 +163,7 @@ describe('post, quoting', () => {
         ),
     })
 
-    const {result, pdsCall} = quote(
+    const {result, pdsCall} = quoteAsBob(
       {author: {viewer: {blockedBy: true}}},
       queryClient,
     )
@@ -192,7 +197,7 @@ describe('post, quoting', () => {
           ),
       })
 
-      const {result, pdsCall} = quote(
+      const {result, pdsCall} = quoteAsBob(
         {author: {viewer: {blockedBy: true}}},
         queryClient,
         thread({
@@ -210,7 +215,7 @@ describe('post, quoting', () => {
   })
 
   it('publishes a quote that is allowed', async () => {
-    const {result, pdsCall} = quote({author: {viewer: {}}})
+    const {result, pdsCall} = quoteAsBob({author: {viewer: {}}})
 
     await expect(result).resolves.toMatchObject({uris: [expect.any(String)]})
     expect(pdsCall).toHaveBeenCalledTimes(1)

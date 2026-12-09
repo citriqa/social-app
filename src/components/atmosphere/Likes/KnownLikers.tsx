@@ -1,9 +1,9 @@
 import {View} from 'react-native'
 
 import {useModerationOpts} from '#/state/preferences/moderation-opts'
-import {useSession} from '#/state/session'
 import {isActorHidden} from '#/components/atmosphere/moderation'
 import {AvatarStack} from '#/components/AvatarStack'
+import {useViewerAccountDid} from '#/features/actAsOtherAccount/ViewerAccount'
 import {type app} from '#/lexicons'
 
 type Profile = app.bsky.actor.defs.ProfileViewBasic
@@ -24,7 +24,7 @@ export function KnownLikers({
   leadingProfiles?: Profile[]
 }) {
   const moderationOpts = useModerationOpts()
-  const {currentAccount} = useSession()
+  const viewerDid = useViewerAccountDid()
 
   const seen = new Set<string>()
   const profiles = [
@@ -33,7 +33,7 @@ export function KnownLikers({
       profile => moderationOpts && !isActorHidden(profile, moderationOpts),
     ),
   ].filter(profile => {
-    if (profile.did === currentAccount?.did || seen.has(profile.did)) {
+    if (profile.did === viewerDid || seen.has(profile.did)) {
       return false
     }
     seen.add(profile.did)

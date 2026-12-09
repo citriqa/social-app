@@ -17,6 +17,7 @@ import {type Props as SVGIconProps} from '#/components/icons/common'
 import {RaisingHand4Finger_Stroke2_Corner2_Rounded as HandIcon} from '#/components/icons/RaisingHand'
 import {useIntentDialogs} from '#/components/intents/IntentDialogs'
 import * as Toast from '#/components/Toast'
+import {useOtherViewerAccountDid} from '#/features/actAsOtherAccount/ViewerAccount'
 import {chat} from '#/lexicons'
 import * as bsky from '#/types/bsky'
 import {
@@ -56,9 +57,16 @@ export function Root({
   const navigation = useNavigation<NavigationProp>()
   const {groupChatJoinDialogControl, setGroupChatJoinState} = useIntentDialogs()
 
+  const otherViewerDid = useOtherViewerAccountDid()
+
   const {data, error, isPending} = useJoinLinkPreviewsQuery({
     codes: [code],
     hasSession,
+    /*
+     * Shown as another account, such as the one posting in the composer, the
+     * invite is read as that account, and `initialPreview` is its view.
+     */
+    accountDid: otherViewerDid,
     // Seed the cache with the already-resolved preview so we don't refetch.
     initialData: initialPreview
       ? {joinLinkPreviews: [initialPreview]}

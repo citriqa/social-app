@@ -8,6 +8,7 @@ import {useQueryClient} from '@tanstack/react-query'
 
 import {useHaptics} from '#/lib/haptics'
 import {useNonReactiveCallback} from '#/lib/hooks/useNonReactiveCallback'
+import {sanitizeHandle} from '#/lib/strings/handles'
 import {STALE} from '#/state/queries'
 import {useMyListsQuery} from '#/state/queries/my-lists'
 import {useGetPost} from '#/state/queries/post'
@@ -57,8 +58,17 @@ export type PostInteractionSettingsFormProps = {
   isSaving?: boolean
 
   isDirty?: boolean
+  /**
+   * Whether to save the settings as the defaults. Unset, that isn't offered,
+   * such as while the defaults load.
+   */
   persist?: boolean
   onChangePersist?: (v: boolean) => void
+  /**
+   * The defaults couldn't be loaded, so saving as them isn't offered; says so
+   * where it would be.
+   */
+  isPersistUnavailable?: boolean
 
   postgate: app.bsky.feed.postgate.Main
   onChangePostgate: (v: app.bsky.feed.postgate.Main) => void
@@ -68,8 +78,16 @@ export type PostInteractionSettingsFormProps = {
 
   replySettingsDisabled?: boolean
 
-  /** The account the post belongs to, whose lists are offered; the current one when unset. */
+  /**
+   * The account the post belongs to, or will be published as, whose lists are
+   * offered; the current one when unset.
+   */
   accountDid?: DidString
+  /**
+   * The handle of that account when it isn't the current one, to name it by
+   * where the defaults are concerned.
+   */
+  otherAccountHandle?: string
 }
 
 /**
@@ -80,8 +98,6 @@ export function PostInteractionSettingsControlledDialog({
   ...rest
 }: PostInteractionSettingsFormProps & {
   control: Dialog.DialogControlProps
-  /** The account the post will be published as. */
-  accountDid: DidString
 }) {
   const ax = useAnalytics()
   const onClose = useNonReactiveCallback(() => {
@@ -342,11 +358,16 @@ export function PostInteractionSettingsForm({
   isDirty,
   persist,
   onChangePersist,
+  isPersistUnavailable,
   accountDid,
+  otherAccountHandle,
 }: PostInteractionSettingsFormProps) {
   const t = useTheme()
   const {_} = useLingui()
   const haptics = useHaptics()
+  const otherHandle = otherAccountHandle
+    ? sanitizeHandle(otherAccountHandle, '@')
+    : undefined
   const [showLists, setShowLists] = useState(false)
   const {
     data: lists,
@@ -495,13 +516,21 @@ export function PostInteractionSettingsForm({
               <Toggle.Item
                 name="followers"
                 type="checkbox"
-                label={_(msg`Allow your followers to reply`)}
+                label={
+                  otherHandle
+                    ? _(msg`Allow ${otherHandle}’s followers to reply`)
+                    : _(msg`Allow your followers to reply`)
+                }
                 hitSlop={0}>
                 {({selected}) => (
                   <Toggle.Panel active={selected} adjacent="trailing">
                     <Toggle.Checkbox />
                     <Toggle.PanelText>
-                      <Trans>Your followers</Trans>
+                      {otherHandle ? (
+                        <Trans>{otherHandle}’s followers</Trans>
+                      ) : (
+                        <Trans>Your followers</Trans>
+                      )}
                     </Toggle.PanelText>
                   </Toggle.Panel>
                 )}
@@ -509,13 +538,21 @@ export function PostInteractionSettingsForm({
               <Toggle.Item
                 name="following"
                 type="checkbox"
-                label={_(msg`Allow people you follow to reply`)}
+                label={
+                  otherHandle
+                    ? _(msg`Allow people ${otherHandle} follows to reply`)
+                    : _(msg`Allow people you follow to reply`)
+                }
                 hitSlop={0}>
                 {({selected}) => (
                   <Toggle.Panel active={selected} adjacent="both">
                     <Toggle.Checkbox />
                     <Toggle.PanelText>
-                      <Trans>People you follow</Trans>
+                      {otherHandle ? (
+                        <Trans>People {otherHandle} follows</Trans>
+                      ) : (
+                        <Trans>People you follow</Trans>
+                      )}
                     </Toggle.PanelText>
                   </Toggle.Panel>
                 )}
@@ -558,7 +595,21 @@ export function PostInteractionSettingsForm({
                   adjacent={showLists ? 'both' : 'leading'}>
                   <Toggle.PanelText>
                     {numberOfListsSelected === 0 ? (
-                      <Trans>Select from your lists</Trans>
+                      otherHandle ? (
+                        <Trans>Select from {otherHandle}’s lists</Trans>
+                      ) : (
+                        <Trans>Select from your lists</Trans>
+                      )
+                    ) : otherHandle ? (
+                      <Trans>
+                        Select from {otherHandle}’s lists{' '}
+                        <NestedText style={[a.font_normal, a.italic]}>
+                          <Plural
+                            value={numberOfListsSelected}
+                            other="(# selected)"
+                          />
+                        </NestedText>
+                      </Trans>
                     ) : (
                       <Trans>
                         Select from your lists{' '}
@@ -586,15 +637,26 @@ export function PostInteractionSettingsForm({
                 ) : isListsError ? (
                   <Toggle.Panel>
                     <Toggle.PanelText>
-                      <Trans>
-                        An error occurred while loading your lists :/
-                      </Trans>
+                      {otherHandle ? (
+                        <Trans>
+                          An error occurred while loading {otherHandle}’s lists
+                          :/
+                        </Trans>
+                      ) : (
+                        <Trans>
+                          An error occurred while loading your lists :/
+                        </Trans>
+                      )}
                     </Toggle.PanelText>
                   </Toggle.Panel>
                 ) : lists.length === 0 ? (
                   <Toggle.Panel>
                     <Toggle.PanelText>
-                      <Trans>You don't have any lists yet.</Trans>
+                      {otherHandle ? (
+                        <Trans>{otherHandle} doesn’t have any lists yet.</Trans>
+                      ) : (
+                        <Trans>You don't have any lists yet.</Trans>
+                      )}
                     </Toggle.PanelText>
                   </Toggle.Panel>
                 ) : (
@@ -648,27 +710,49 @@ export function PostInteractionSettingsForm({
         )}
       </Toggle.Item>
 
-      {typeof persist !== 'undefined' && (
+      {isPersistUnavailable ? (
         <View style={[{minHeight: 24}, a.justify_center]}>
-          {isDirty ? (
-            <Toggle.Item
-              name="persist"
-              type="checkbox"
-              label={_(msg`Save these options for next time`)}
-              value={persist}
-              onChange={() => onChangePersist?.(!persist)}>
-              <Toggle.Checkbox />
-              <Toggle.LabelText
-                style={[a.text_md, a.font_normal, t.atoms.text]}>
-                <Trans>Save these options for next time</Trans>
-              </Toggle.LabelText>
-            </Toggle.Item>
-          ) : (
-            <Text style={[a.text_md, t.atoms.text_contrast_medium]}>
-              <Trans>These are your default settings</Trans>
-            </Text>
-          )}
+          <Text style={[a.text_md, t.atoms.text_contrast_medium]}>
+            {otherHandle ? (
+              <Trans>
+                {otherHandle}’s default settings couldn’t be loaded, so these
+                options can’t be saved for next time.
+              </Trans>
+            ) : (
+              <Trans>
+                Your default settings couldn’t be loaded, so these options can’t
+                be saved for next time.
+              </Trans>
+            )}
+          </Text>
         </View>
+      ) : (
+        typeof persist !== 'undefined' && (
+          <View style={[{minHeight: 24}, a.justify_center]}>
+            {isDirty ? (
+              <Toggle.Item
+                name="persist"
+                type="checkbox"
+                label={_(msg`Save these options for next time`)}
+                value={persist}
+                onChange={() => onChangePersist?.(!persist)}>
+                <Toggle.Checkbox />
+                <Toggle.LabelText
+                  style={[a.text_md, a.font_normal, t.atoms.text]}>
+                  <Trans>Save these options for next time</Trans>
+                </Toggle.LabelText>
+              </Toggle.Item>
+            ) : (
+              <Text style={[a.text_md, t.atoms.text_contrast_medium]}>
+                {otherHandle ? (
+                  <Trans>These are {otherHandle}’s default settings</Trans>
+                ) : (
+                  <Trans>These are your default settings</Trans>
+                )}
+              </Text>
+            )}
+          </View>
+        )
       )}
 
       <Button

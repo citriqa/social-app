@@ -5,6 +5,7 @@ import {useModerationOpts} from '#/state/preferences/moderation-opts'
 import {atoms as a, useTheme} from '#/alf'
 import * as FeedCard from '#/components/FeedCard'
 import {ContentHider} from '#/components/moderation/ContentHider'
+import {ModerationOptsGate} from '#/components/moderation/ModerationOptsGate'
 import {type EmbedType} from '#/types/bsky/post'
 import {type CommonProps} from './types'
 
@@ -44,10 +45,12 @@ export function ModeratedFeedEmbed({
       : undefined
   }, [embed.view, moderationOpts])
   return (
-    <ContentHider
-      modui={moderation?.ui('contentList')}
-      childContainerStyle={[a.pt_xs]}>
-      <FeedEmbed embed={embed} />
-    </ContentHider>
+    <ModerationOptsGate>
+      <ContentHider
+        modui={moderation?.ui('contentList')}
+        childContainerStyle={[a.pt_xs]}>
+        <FeedEmbed embed={embed} />
+      </ContentHider>
+    </ModerationOptsGate>
   )
 }

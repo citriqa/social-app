@@ -7,6 +7,7 @@ import {
   toSubscribableView,
   useAtmosphereLike,
 } from '#/components/atmosphere/Likes/useAtmosphereLike'
+import {ViewerAccountProvider} from '#/features/actAsOtherAccount/ViewerAccount'
 import {type app, site} from '#/lexicons'
 
 const mockCreate = jest.fn()
@@ -169,4 +170,52 @@ test.each([
   expect(mockLogAction).not.toHaveBeenCalled()
   expect(mockWelcome).not.toHaveBeenCalled()
   expect(result.current).toMatchObject({isLiked: false, likeCount: 2})
+})
+
+/**
+ * Shown as another account, such as a link preview in the composer posting as
+ * it, a card is that account's view: the current account's optimistic likes
+ * do not apply to it, and it cannot be liked from, since likes are written as
+ * the current account.
+ */
+test('keeps another account’s view apart from the current account’s likes', async () => {
+  mockCreate.mockResolvedValue({uri: 'at://did:plc:viewer/recommend/2'})
+  const otherDocument: AtUriString =
+    'at://did:plc:author/site.standard.document/other'
+  const otherView = {
+    likeCount: 5,
+    viewer: {},
+    associatedRefs: [{uri: otherDocument, cid: 'cid'}],
+  }
+  const mine = renderHook(
+    () => useAtmosphereLike(otherView, 'recommend', 'card', noWelcome),
+    {wrapper},
+  )
+  const theirs = renderHook(
+    () => useAtmosphereLike(otherView, 'recommend', 'card', noWelcome),
+    {
+      wrapper: ({children}: {children: React.ReactNode}) => (
+        <I18nProvider i18n={i18n}>
+          <ViewerAccountProvider accountDid="did:plc:other" handle="other.test">
+            {children}
+          </ViewerAccountProvider>
+        </I18nProvider>
+      ),
+    },
+  )
+  expect(theirs.result.current.canLike).toBe(false)
+
+  await act(() => {
+    mine.result.current.toggle()
+    return Promise.resolve()
+  })
+  expect(mine.result.current).toMatchObject({isLiked: true, likeCount: 6})
+  expect(theirs.result.current).toMatchObject({isLiked: false, likeCount: 5})
+
+  mockCreate.mockClear()
+  await act(() => {
+    theirs.result.current.toggle()
+    return Promise.resolve()
+  })
+  expect(mockCreate).not.toHaveBeenCalled()
 })

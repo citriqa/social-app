@@ -195,7 +195,7 @@ ruleTester.run(
       }
     `),
       sharedValid(`
-      import {useOtherViewerAccountDid as useOther} from '#/components/Post/Embed/ViewerAccount'
+      import {useOtherViewerAccountDid as useOther} from '#/features/actAsOtherAccount/ViewerAccount'
       function Card({url}) {
         const other = useOther()
         useResolveLinkQuery(url)

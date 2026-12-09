@@ -10,7 +10,6 @@ import {useQueryClient} from '@tanstack/react-query'
 import {sanitizeHandle} from '#/lib/strings/handles'
 import {useModerationOpts} from '#/state/preferences/moderation-opts'
 import {precacheList} from '#/state/queries/feed'
-import {useSession} from '#/state/session'
 import {atoms as a, useTheme} from '#/alf'
 import {
   Avatar,
@@ -22,6 +21,10 @@ import {
 import {Link as InternalLink, type LinkProps} from '#/components/Link'
 import * as Hider from '#/components/moderation/Hider'
 import {Text} from '#/components/Typography'
+import {
+  useOtherViewerAccountDid,
+  useViewerAccountDid,
+} from '#/features/actAsOtherAccount/ViewerAccount'
 import {type app} from '#/lexicons'
 import type * as bsky from '#/types/bsky'
 
@@ -84,14 +87,20 @@ export function Link({
   ...props
 }: Props & Omit<LinkProps, 'to' | 'label'>) {
   const queryClient = useQueryClient()
+  const otherViewerDid = useOtherViewerAccountDid()
 
   const href = useMemo(() => {
     return createProfileListHref({list: view})
   }, [view])
 
   useEffect(() => {
+    /*
+     * Another account's view, such as whether it muted or blocked the list,
+     * is not the current account's.
+     */
+    if (otherViewerDid) return
     precacheList(queryClient, view)
-  }, [view, queryClient])
+  }, [view, queryClient, otherViewerDid])
 
   return (
     <InternalLink label={view.name} to={href} {...props}>
@@ -113,16 +122,15 @@ export function TitleAndByline({
 }) {
   const t = useTheme()
   const {_} = useLingui()
-  const {currentAccount} = useSession()
+  const viewerDid = useViewerAccountDid()
+  const isOwnList = !!creator && viewerDid === creator.did
 
   return (
     <View style={[a.flex_1]}>
       <Hider.Outer
         modui={modUi}
-        isContentVisibleInitialState={
-          creator && currentAccount?.did === creator.did
-        }
-        allowOverride={creator && currentAccount?.did === creator.did}>
+        isContentVisibleInitialState={isOwnList}
+        allowOverride={isOwnList}>
         <Hider.Mask>
           <Text
             style={[a.text_md, a.font_semi_bold, a.leading_snug, a.italic]}

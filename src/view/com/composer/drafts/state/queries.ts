@@ -9,6 +9,7 @@ import {
 import {until} from '#/lib/async/until'
 import {isNetworkError} from '#/lib/strings/errors'
 import {matchXrpcError} from '#/lib/xrpc-error'
+import {type GetAccountClients} from '#/state/queries/read-as-account'
 import {createViewerQueryKey} from '#/state/queries/util'
 import {useGetAccountClients, useSession} from '#/state/session'
 import {type ComposerState} from '#/view/com/composer/state/composer'
@@ -141,26 +142,53 @@ export function useSaveDraftMutation() {
       composerState,
       existingDraftId,
       accountDid,
+      existingDraftAccountDid = accountDid,
     }: {
       composerState: ComposerState
       existingDraftId?: string
-      /** The account the post will be published as, whose drafts hold it. */
+      /**
+       * The account the post will be published as, whose drafts hold it. A
+       * draft held by another account's drafts moves here.
+       */
       accountDid: DidString
+      /** The account whose drafts hold the existing draft, if not `accountDid`. */
+      existingDraftAccountDid?: DidString
     }): Promise<{
       draftId: string
+      accountDid: DidString
+      /** Whether the draft moved here from another account's drafts. */
+      moved: boolean
       draft: app.bsky.draft.defs.Draft
       localRefPaths: Map<string, string>
-      originalLocalRefs: Set<string> | undefined
+      /** The localRef path each image was saved under, by its source ID. */
+      imageLocalRefPaths: Map<string, string>
+      /**
+       * Local media files no draft refers to any longer, deleted once the new
+       * ones are saved.
+       */
+      releasedLocalRefs: Set<string>
       client: Client
     }> => {
       const {appviewClient: client, chatClient} =
         await getAccountClients(accountDid)
-      // Convert composer state to server draft format
-      const {draft: apiDraft, localRefPaths} = await composerStateToDraft(
+      const isMove = !!existingDraftId && existingDraftAccountDid !== accountDid
+      /*
+       * A moved draft gets its own copies of its media. Should removing it
+       * from the account it left fail, that copy still refers to the
+       * original files, and deleting or publishing either draft deletes the
+       * files of its own.
+       */
+      const {
+        draft: apiDraft,
+        localRefPaths,
+        imageLocalRefPaths,
+      } = await composerStateToDraft(
         {appviewClient: client, chatClient},
         composerState,
+        {freshLocalRefs: isMove},
       )
       const draft = apiDraft
+      const originalLocalRefs = composerState.originalLocalRefs ?? new Set()
 
       logger.debug('saving draft', {
         existingDraftId,
@@ -170,7 +198,12 @@ export function useSaveDraftMutation() {
 
       // 1. NETWORK FIRST - Update/create server draft
       let draftId: string
-      if (existingDraftId) {
+      /*
+       * Once the draft that loaded them is gone or updated, its media files
+       * that the saved draft does not use are no longer needed.
+       */
+      let releasedLocalRefs = new Set<string>()
+      if (existingDraftId && !isMove) {
         // Update existing draft
         logger.debug('updating existing draft on server', {
           draftId: existingDraftId,
@@ -182,20 +215,38 @@ export function useSaveDraftMutation() {
           },
         })
         draftId = existingDraftId
+        releasedLocalRefs = new Set(
+          [...originalLocalRefs].filter(ref => !localRefPaths.has(ref)),
+        )
       } else {
         // Create new draft
         logger.debug('creating new draft on server')
         const data = await client.call(app.bsky.draft.createDraft, {draft})
         draftId = data.id
         logger.debug('created new draft', {draftId})
+
+        if (
+          isMove &&
+          (await removeMovedDraft(
+            getAccountClients,
+            existingDraftAccountDid,
+            existingDraftId,
+          ))
+        ) {
+          // Every file of the moved draft was copied under a new path.
+          releasedLocalRefs = new Set(originalLocalRefs)
+        }
       }
 
       // Return data needed for onSuccess
       return {
         draftId,
+        accountDid,
+        moved: isMove,
         draft,
         localRefPaths,
-        originalLocalRefs: composerState.originalLocalRefs,
+        imageLocalRefPaths,
+        releasedLocalRefs,
         client,
       }
     },
@@ -203,7 +254,7 @@ export function useSaveDraftMutation() {
       draftId,
       draft,
       localRefPaths,
-      originalLocalRefs,
+      releasedLocalRefs,
       client,
     }) => {
       // 2. LOCAL STORAGE ONLY AFTER NETWORK SUCCEEDS
@@ -222,17 +273,10 @@ export function useSaveDraftMutation() {
         }
       }
 
-      // Delete orphaned media (old refs not in new)
-      if (originalLocalRefs) {
-        const newLocalRefs = new Set(localRefPaths.keys())
-        for (const oldRef of originalLocalRefs) {
-          if (!newLocalRefs.has(oldRef)) {
-            logger.debug('deleting orphaned media file', {
-              localRefPath: oldRef,
-            })
-            await storage.deleteMediaFromLocal(oldRef)
-          }
-        }
+      // Delete orphaned media
+      for (const oldRef of releasedLocalRefs) {
+        logger.debug('deleting orphaned media file', {localRefPath: oldRef})
+        await storage.deleteMediaFromLocal(oldRef)
       }
 
       /*
@@ -375,4 +419,27 @@ export function useCleanupPublishedDraftMutation() {
       })
     },
   })
+}
+
+/**
+ * Delete a draft from the account it was moved away from, and say whether it
+ * was. The draft is already saved under its new account, so a failure here
+ * leaves a stale copy, with its media, rather than losing anything, and is not
+ * worth failing the save over.
+ */
+async function removeMovedDraft(
+  getAccountClients: GetAccountClients,
+  accountDid: DidString,
+  draftId: string,
+): Promise<boolean> {
+  try {
+    const {appviewClient} = await getAccountClients(accountDid)
+    await appviewClient.call(app.bsky.draft.deleteDraft, {id: draftId})
+    return true
+  } catch (e) {
+    logger.warn('Could not remove a moved draft from its previous account', {
+      safeMessage: e instanceof Error ? e.message : String(e),
+    })
+    return false
+  }
 }

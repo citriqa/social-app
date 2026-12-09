@@ -69,6 +69,19 @@ export function TextInput({
   const [isDropping, setIsDropping] = useState(false)
   const autocompleteRef = useRef<AutocompleteRef>(null)
 
+  /*
+   * The editor searches again only on the next keystroke, so an open popup
+   * would keep showing the previous posting account's suggestions.
+   */
+  const suggestionsAccountDidRef = useRef(accountDid)
+  useEffect(() => {
+    if (suggestionsAccountDidRef.current === accountDid) {
+      return
+    }
+    suggestionsAccountDidRef.current = accountDid
+    autocompleteRef.current?.refresh()
+  }, [accountDid])
+
   const extensions = useMemo(
     () => [
       Document,

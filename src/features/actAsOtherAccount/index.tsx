@@ -580,8 +580,8 @@ function useRunAsOtherAccount({
   }
 
   /**
-   * An account kept out is a refusal, an account whose age assurance couldn't
-   * be read is a failure.
+   * As the composer does: an account kept out is a refusal, an account whose
+   * age assurance couldn't be read is a failure.
    */
   function showAgeAssuranceBlockToast(
     block: AgeAssuranceBlock,

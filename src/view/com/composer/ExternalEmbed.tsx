@@ -4,7 +4,10 @@ import {type UriString} from '@atproto/lex'
 import {type DidString} from '@atproto/syntax'
 
 import {cleanError} from '#/lib/strings/errors'
-import {useModerationOpts} from '#/state/preferences/moderation-opts'
+import {
+  useIsModerationOptsSettled,
+  useModerationOpts,
+} from '#/state/preferences/moderation-opts'
 import {
   useResolveGifQuery,
   useResolveLinkQuery,
@@ -17,6 +20,7 @@ import {
   ContentHider,
   InertContentProvider,
 } from '#/components/moderation/ContentHider'
+import {ModerationOptsGate} from '#/components/moderation/ModerationOptsGate'
 import {AtCard} from '#/components/Post/Embed/AtCard'
 import {getAtCardProvider} from '#/components/Post/Embed/AtCard/providers'
 import {
@@ -109,6 +113,8 @@ export const ExternalEmbedLink = ({
     ax.features.PostAtmosphereEmbedEnable,
   )
   const moderationOpts = useModerationOpts()
+  // Previews are moderated as the post will be, so they wait for the settings.
+  const isModerationOptsSettled = useIsModerationOptsSettled()
   const {data, error} = useResolveLinkQuery(uri, {accountDid})
   const linkComponent = useMemo(() => {
     if (data) {
@@ -154,10 +160,15 @@ export const ExternalEmbedLink = ({
           return {
             hidable: true,
             node: (
-              <ContentHider
-                modui={moderateExternalCard({external: view, moderationOpts})}>
-                <Card preview authorDid={data.authorDid} view={view} />
-              </ContentHider>
+              <ModerationOptsGate>
+                <ContentHider
+                  modui={moderateExternalCard({
+                    external: view,
+                    moderationOpts,
+                  })}>
+                  <Card preview authorDid={data.authorDid} view={view} />
+                </ContentHider>
+              </ModerationOptsGate>
             ),
           }
         }
@@ -226,7 +237,7 @@ export const ExternalEmbedLink = ({
 
   return (
     <View style={[a.mb_xl, a.overflow_hidden, t.atoms.border_contrast_medium]}>
-      {linkComponent ? (
+      {linkComponent && isModerationOptsSettled ? (
         /*
          * The preview must not open what it shows. A preview that can be
          * hidden makes its content inert itself, so its "Show" control stays

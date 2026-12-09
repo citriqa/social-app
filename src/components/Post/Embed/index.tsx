@@ -12,7 +12,6 @@ import {makeProfileLink} from '#/lib/routes/links'
 import {getChatInviteCodeFromUrl} from '#/lib/strings/url-helpers'
 import {useModerationOpts} from '#/state/preferences/moderation-opts'
 import {unstableCacheProfileView} from '#/state/queries/profile'
-import {useSession} from '#/state/session'
 import {Link} from '#/view/com/util/Link'
 import {PostMeta} from '#/view/com/util/PostMeta'
 import {
@@ -24,6 +23,7 @@ import {atoms as a, useTheme} from '#/alf'
 import {useInteractionState} from '#/components/hooks/useInteractionState'
 import {GalleryBleed} from '#/components/images/Gallery'
 import {ContentHider} from '#/components/moderation/ContentHider'
+import {ModerationOptsGate} from '#/components/moderation/ModerationOptsGate'
 import {PostAlerts} from '#/components/moderation/PostAlerts'
 import * as ReportDialogMetadataContext from '#/components/moderation/ReportDialog/ReportDialogMetadataContext'
 import {AtCard} from '#/components/Post/Embed/AtCard'
@@ -35,6 +35,10 @@ import {Embed as StarterPackCard} from '#/components/StarterPack/StarterPackCard
 import {SubtleHover} from '#/components/SubtleHover'
 import {Text} from '#/components/Typography'
 import {useAnalytics} from '#/analytics'
+import {
+  useOtherViewerAccountDid,
+  useViewerAccountDid,
+} from '#/features/actAsOtherAccount/ViewerAccount'
 import {app} from '#/lexicons'
 import * as bsky from '#/types/bsky'
 import {
@@ -194,20 +198,22 @@ function ExternalCardEmbed({
   const external = embed.view.external
 
   return (
-    <ContentHider
-      modui={moderateExternalCard({
-        external,
-        moderationOpts,
-        postModeration: rest.moderation,
-      })}
-      activeStyle={[a.mt_sm]}>
-      <Card
-        view={external}
-        authorDid={getEmbedCreator(rest.post?.record, external.uri)}
-        onEmbedInteractionCallback={rest.onOpen}
-        style={[a.mt_sm, rest.style]}
-      />
-    </ContentHider>
+    <ModerationOptsGate style={[a.mt_sm]}>
+      <ContentHider
+        modui={moderateExternalCard({
+          external,
+          moderationOpts,
+          postModeration: rest.moderation,
+        })}
+        activeStyle={[a.mt_sm]}>
+        <Card
+          view={external}
+          authorDid={getEmbedCreator(rest.post?.record, external.uri)}
+          onEmbedInteractionCallback={rest.onOpen}
+          style={[a.mt_sm, rest.style]}
+        />
+      </ContentHider>
+    </ModerationOptsGate>
   )
 }
 
@@ -286,8 +292,8 @@ export function PostDetachedEmbed({
 }: {
   embed: EmbedType<'post_detached'>
 }) {
-  const {currentAccount} = useSession()
-  const isViewerOwner = isRecordOwner(embed.view.uri, currentAccount?.did)
+  const viewerDid = useViewerAccountDid()
+  const isViewerOwner = isRecordOwner(embed.view.uri, viewerDid)
 
   return (
     <PostPlaceholderText>
@@ -358,10 +364,14 @@ export function QuoteEmbed({
       : undefined
   }, [quote.record])
 
+  const otherViewerDid = useOtherViewerAccountDid()
   const onBeforePress = useCallback(() => {
-    unstableCacheProfileView(queryClient, quote.author)
+    // Another account's view of the author is not the current account's.
+    if (!otherViewerDid) {
+      unstableCacheProfileView(queryClient, quote.author)
+    }
     onOpen?.()
-  }, [queryClient, quote.author, onOpen])
+  }, [queryClient, quote.author, onOpen, otherViewerDid])
 
   const {
     state: hover,
@@ -438,48 +448,50 @@ export function QuoteEmbed({
         style={[viewContext !== PostEmbedViewContext.ChatMessage && a.mt_sm]}
         onPointerEnter={linkDisabled ? undefined : onPointerEnter}
         onPointerLeave={linkDisabled ? undefined : onPointerLeave}>
-        <ContentHider
-          modui={moderation?.ui('contentList')}
-          style={[a.rounded_md, a.border, t.atoms.border_contrast_low, style]}
-          activeStyle={[a.p_md, a.pt_sm]}
-          childContainerStyle={[a.pt_sm]}>
-          {({active}) => (
-            <>
-              {!active && !linkDisabled && (
-                <SubtleHover
-                  native
-                  hover={hover || pressed}
-                  style={[a.rounded_md]}
-                />
-              )}
-              {linkDisabled ? (
-                <View
-                  style={[
-                    !active && a.p_md,
-                    !active && isEditedSinceQuoted && a.pb_sm,
-                  ]}
-                  pointerEvents="none">
-                  {contents}
-                </View>
-              ) : (
-                <Link
-                  style={[
-                    !active && a.p_md,
-                    // The notice's line height already pads it below
-                    !active && isEditedSinceQuoted && a.pb_sm,
-                  ]}
-                  hoverStyle={t.atoms.border_contrast_high}
-                  href={itemHref}
-                  title={itemTitle}
-                  onBeforePress={onBeforePress}
-                  onPressIn={onPressIn}
-                  onPressOut={onPressOut}>
-                  {contents}
-                </Link>
-              )}
-            </>
-          )}
-        </ContentHider>
+        <ModerationOptsGate style={style}>
+          <ContentHider
+            modui={moderation?.ui('contentList')}
+            style={[a.rounded_md, a.border, t.atoms.border_contrast_low, style]}
+            activeStyle={[a.p_md, a.pt_sm]}
+            childContainerStyle={[a.pt_sm]}>
+            {({active}) => (
+              <>
+                {!active && !linkDisabled && (
+                  <SubtleHover
+                    native
+                    hover={hover || pressed}
+                    style={[a.rounded_md]}
+                  />
+                )}
+                {linkDisabled ? (
+                  <View
+                    style={[
+                      !active && a.p_md,
+                      !active && isEditedSinceQuoted && a.pb_sm,
+                    ]}
+                    pointerEvents="none">
+                    {contents}
+                  </View>
+                ) : (
+                  <Link
+                    style={[
+                      !active && a.p_md,
+                      // The notice's line height already pads it below
+                      !active && isEditedSinceQuoted && a.pb_sm,
+                    ]}
+                    hoverStyle={t.atoms.border_contrast_high}
+                    href={itemHref}
+                    title={itemTitle}
+                    onBeforePress={onBeforePress}
+                    onPressIn={onPressIn}
+                    onPressOut={onPressOut}>
+                    {contents}
+                  </Link>
+                )}
+              </>
+            )}
+          </ContentHider>
+        </ModerationOptsGate>
       </View>
     </GalleryBleed>
   )

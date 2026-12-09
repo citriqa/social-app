@@ -5,6 +5,7 @@ import {useModerationOpts} from '#/state/preferences/moderation-opts'
 import {atoms as a, useTheme} from '#/alf'
 import * as ListCard from '#/components/ListCard'
 import {ContentHider} from '#/components/moderation/ContentHider'
+import {ModerationOptsGate} from '#/components/moderation/ModerationOptsGate'
 import {type EmbedType} from '#/types/bsky/post'
 import {type CommonProps} from './types'
 
@@ -34,10 +35,12 @@ export function ModeratedListEmbed({
       : undefined
   }, [embed.view, moderationOpts])
   return (
-    <ContentHider
-      modui={moderation?.ui('contentList')}
-      childContainerStyle={[a.pt_xs]}>
-      <ListEmbed embed={embed} />
-    </ContentHider>
+    <ModerationOptsGate>
+      <ContentHider
+        modui={moderation?.ui('contentList')}
+        childContainerStyle={[a.pt_xs]}>
+        <ListEmbed embed={embed} />
+      </ContentHider>
+    </ModerationOptsGate>
   )
 }

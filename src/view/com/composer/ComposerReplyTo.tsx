@@ -1,29 +1,171 @@
 import {useCallback, useMemo, useState} from 'react'
 import {LayoutAnimation, Pressable, View} from 'react-native'
 import {Image} from 'expo-image'
-import {msg} from '@lingui/core/macro'
-import {useLingui} from '@lingui/react'
-import {Trans} from '@lingui/react/macro'
+import {type DidString} from '@atproto/syntax'
+import {moderatePost, type ModerationDecision} from '@bsky/sdk/moderation'
+import {Trans, useLingui} from '@lingui/react/macro'
 
 import {sanitizeDisplayName} from '#/lib/strings/display-names'
 import {sanitizeHandle} from '#/lib/strings/handles'
+import {
+  useModerationOpts,
+  useModerationOptsOverride,
+} from '#/state/preferences/moderation-opts'
+import {PostNotFoundError, usePostQuery} from '#/state/queries/post'
 import {type ComposerOptsPostRef} from '#/state/shell/composer'
 import {PreviewableUserAvatar} from '#/view/com/util/UserAvatar'
 import {atoms as a, useTheme, utils, web} from '#/alf'
+import * as Admonition from '#/components/Admonition'
+import {LiveRegion} from '#/components/LiveRegion'
+import {
+  ModerationOptsGate,
+  ModerationPlaceholder,
+} from '#/components/moderation/ModerationOptsGate'
 import {QuoteEmbed} from '#/components/Post/Embed'
 import {ProfileBadges} from '#/components/ProfileBadges'
+import {RetryAdmonition, useRetryableError} from '#/components/RetryAdmonition'
 import {Text} from '#/components/Typography'
+import {usePostingAccountMessages} from '#/features/actAsOtherAccount/usePostingAccountMessages'
 import {app} from '#/lexicons'
 import * as bsky from '#/types/bsky'
 import {parseEmbed} from '#/types/bsky/post'
 
-export function ComposerReplyTo({replyTo}: {replyTo: ComposerOptsPostRef}) {
+/**
+ * The post being replied to, as the account posting sees it. As the current
+ * account, it is `replyTo`, with the moderation it was opened with. As another
+ * account, for which the composer overrides the moderation settings, the post
+ * is read again as that account and moderated with its settings, and the
+ * author's hover card, which reads and acts as the current account, is off.
+ *
+ * Moderation applies to the author's avatar and pronouns, the image
+ * thumbnails and any quoted post. The text and the author's name are always
+ * shown: the reader saw the post before choosing to reply to it.
+ */
+export function ComposerReplyTo({
+  replyTo,
+  accountDid,
+  accountHandle,
+}: {
+  replyTo: ComposerOptsPostRef
+  /** The account posting the reply. */
+  accountDid: DidString
+  /** Its handle. */
+  accountHandle: string
+}) {
+  const override = useModerationOptsOverride()
+  if (!override) {
+    return (
+      <ComposerReplyToView
+        author={replyTo.author}
+        text={replyTo.text}
+        embed={replyTo.embed}
+        moderation={replyTo.moderation}
+      />
+    )
+  }
+  return (
+    <ModerationOptsGate style={noticeStyle}>
+      <ComposerReplyToAsAccount
+        replyTo={replyTo}
+        accountDid={accountDid}
+        accountHandle={accountHandle}
+      />
+    </ModerationOptsGate>
+  )
+}
+
+const noticeStyle = [a.mx_lg, a.mb_md]
+
+function ComposerReplyToAsAccount({
+  replyTo,
+  accountDid,
+  accountHandle,
+}: {
+  replyTo: ComposerOptsPostRef
+  accountDid: DidString
+  accountHandle: string
+}) {
+  const {t: l} = useLingui()
+  const {interactionBlockMessage} = usePostingAccountMessages()
+  const moderationOpts = useModerationOpts()
+  const post = usePostQuery(replyTo.uri, {accountDid})
+  const failure = useRetryableError({
+    error: post.error,
+    isLoading: post.isFetching,
+    retry: () => void post.refetch(),
+  })
+  const cannotSee = failure.error instanceof PostNotFoundError
+  const handle = sanitizeHandle(accountHandle, '@')
+  const failedMessage = l`The post you’re replying to is hidden because it couldn’t be loaded for ${handle}.`
+  const cannotSeeMessage = interactionBlockMessage('reply-not-visible', handle)
+
+  /*
+   * Only a notice goes in the live region: the post, once it loads, is not
+   * announced.
+   */
+  let message = ''
+  let notice
+  let content
+  if (failure.error && !cannotSee) {
+    message = failedMessage
+    notice = (
+      <RetryAdmonition
+        testID="composerReplyToRetry"
+        retryLabel={l`Retry loading the post you’re replying to`}
+        onRetry={failure.onRetry}
+        isRetrying={failure.isRetrying}
+        style={noticeStyle}>
+        <Admonition.Text>{failedMessage}</Admonition.Text>
+      </RetryAdmonition>
+    )
+  } else if ((!post.isSuccess && !cannotSee) || !moderationOpts) {
+    content = <ModerationPlaceholder style={noticeStyle} />
+  } else if (!post.isSuccess) {
+    message = cannotSeeMessage
+    notice = (
+      <Admonition.Admonition type="warning" style={noticeStyle}>
+        {cannotSeeMessage}
+      </Admonition.Admonition>
+    )
+  } else {
+    const {record} = post.data
+    content = (
+      <ComposerReplyToView
+        author={post.data.author}
+        text={bsky.isType(app.bsky.feed.post, record) ? record.text : ''}
+        embed={post.data.embed}
+        moderation={moderatePost(post.data, moderationOpts)}
+        isOtherAccount
+      />
+    )
+  }
+  return (
+    <>
+      <LiveRegion message={message}>{notice}</LiveRegion>
+      {content}
+    </>
+  )
+}
+
+function ComposerReplyToView({
+  author,
+  text,
+  embed,
+  moderation,
+  isOtherAccount = false,
+}: {
+  author: app.bsky.actor.defs.ProfileViewBasic
+  text: string
+  embed: app.bsky.feed.defs.PostView['embed']
+  moderation: ModerationDecision | undefined
+  /** Whether this is another account's view, not the current account's. */
+  isOtherAccount?: boolean
+}) {
   const t = useTheme()
-  const {_} = useLingui()
-  const {embed} = replyTo
-  const pronouns = replyTo.moderation?.ui('profileView').blur
+  const {t: l} = useLingui()
+  const pronouns = moderation?.ui('profileView').blur
     ? undefined
-    : replyTo.author.pronouns?.trim()
+    : author.pronouns?.trim()
 
   const [showFull, setShowFull] = useState(false)
 
@@ -97,16 +239,15 @@ export function ComposerReplyTo({replyTo}: {replyTo: ComposerOptsPostRef}) {
       ]}
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={_(
-        msg`Expand or collapse the full post you are replying to`,
-      )}
+      accessibilityLabel={l`Expand or collapse the full post you are replying to`}
       accessibilityHint="">
       <PreviewableUserAvatar
         size={42}
-        profile={replyTo.author}
-        moderation={replyTo.moderation?.ui('avatar')}
-        type={replyTo.author.associated?.labeler ? 'labeler' : 'user'}
+        profile={author}
+        moderation={moderation?.ui('avatar')}
+        type={author.associated?.labeler ? 'labeler' : 'user'}
         disableNavigation={true}
+        disableHoverCard={isOtherAccount}
       />
       <View style={[a.flex_1, a.pl_md, a.pr_sm, a.gap_2xs]}>
         <View style={[a.flex_row, a.align_center, a.pr_xs]}>
@@ -115,11 +256,10 @@ export function ComposerReplyTo({replyTo}: {replyTo: ComposerOptsPostRef}) {
             numberOfLines={1}
             emoji>
             {sanitizeDisplayName(
-              replyTo.author.displayName ||
-                sanitizeHandle(replyTo.author.handle),
+              author.displayName || sanitizeHandle(author.handle),
             )}
           </Text>
-          <ProfileBadges profile={replyTo.author} size="sm" style={[a.pl_xs]} />
+          <ProfileBadges profile={author} size="sm" style={[a.pl_xs]} />
           {pronouns && (
             // the display name truncates first so pronouns stay whole
             <Text
@@ -145,10 +285,10 @@ export function ComposerReplyTo({replyTo}: {replyTo: ComposerOptsPostRef}) {
               style={[a.text_md, a.leading_snug, t.atoms.text_contrast_high]}
               numberOfLines={!showFull ? 6 : undefined}
               emoji>
-              {replyTo.text}
+              {text}
             </Text>
           </View>
-          {images && !replyTo.moderation?.ui('contentMedia').blur && (
+          {images && !moderation?.ui('contentMedia').blur && (
             <ComposerReplyToImages images={images} totalNumber={totalNumber} />
           )}
         </View>

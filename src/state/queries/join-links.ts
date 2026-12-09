@@ -1,14 +1,19 @@
 import {useCallback} from 'react'
 import {type $Typed, type Client, type Unknown$TypedObject} from '@atproto/lex'
-import {toDatetimeString} from '@atproto/syntax'
+import {type DidString, toDatetimeString} from '@atproto/syntax'
 import {type QueryClient, useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {CHAT_SERVICE} from '#/lib/constants'
 import {createLexClient} from '#/lib/lexClient'
 import {logger} from '#/logger'
 import {STALE} from '#/state/queries/index'
-import {createQueryKey, type StructuredQueryKey} from '#/state/queries/util'
-import {useChatClient} from '#/state/session'
+import {
+  createQueryKey,
+  createViewerQueryKey,
+  type StructuredQueryKey,
+} from '#/state/queries/util'
+import {useChatClient, useGetAccountClients} from '#/state/session'
+import {useOtherAccountDid} from '#/state/session/useOtherAccountDid'
 import {chat} from '#/lexicons'
 import * as bsky from '#/types/bsky'
 
@@ -200,29 +205,66 @@ async function fetchJoinLinkPreviews({
   )
 }
 
+const accountJoinLinkPreviewQueryKeyRoot = 'account-join-link-preview'
+
+/**
+ * Join link previews as a signed-in account sees them, cached per reader and
+ * not persisted. A separate root from the current account's previews, so the
+ * helpers above, which apply the current account's actions, leave them be.
+ */
+const createAccountJoinLinkPreviewQueryKey = (args: {
+  codes: string[]
+  viewer: DidString
+}) => createViewerQueryKey(accountJoinLinkPreviewQueryKeyRoot, args)
+
 export function useJoinLinkPreviewsQuery({
   codes,
   hasSession,
+  accountDid,
   staleTime = STALE.MINUTES.ONE,
   initialData,
 }: {
   codes?: string[]
   hasSession: boolean
+  /**
+   * The account to read as; the current one when undefined. See
+   * `getOtherAccountDid`.
+   */
+  accountDid?: DidString
   staleTime?: number
   /**
    * Seed the query with an already-known preview (e.g. a DM message embed
-   * already carries the resolved view), avoiding a duplicate fetch.
+   * already carries the resolved view), avoiding a duplicate fetch. It must
+   * be the view of the account read as.
    */
   initialData?: chat.bsky.group.getJoinLinkPreviews.$OutputBody
 }) {
+  const otherAccountDid = useOtherAccountDid(accountDid)
   const client = useChatClient()
+  const getAccountClients = useGetAccountClients()
+
+  const fetchPreviews = otherAccountDid
+    ? async (codes: string[]) => {
+        const {chatClient} = await getAccountClients(otherAccountDid)
+        return fetchJoinLinkPreviews({
+          client: chatClient,
+          codes,
+          hasSession: true,
+        })
+      }
+    : (codes: string[]) => fetchJoinLinkPreviews({client, codes, hasSession})
 
   return useQuery({
-    queryKey: createJoinLinkPreviewQueryKey({codes: codes ?? [], hasSession}),
+    queryKey: otherAccountDid
+      ? createAccountJoinLinkPreviewQueryKey({
+          codes: codes ?? [],
+          viewer: otherAccountDid,
+        })
+      : createJoinLinkPreviewQueryKey({codes: codes ?? [], hasSession}),
     queryFn: async () => {
       if (!codes) throw new Error('No invite code')
       try {
-        return await fetchJoinLinkPreviews({client, codes, hasSession})
+        return await fetchPreviews(codes)
       } catch (error) {
         logger.error('Failed to fetch join link preview', {safeMessage: error})
         throw error

@@ -8,7 +8,12 @@ import {Trans} from '@lingui/react/macro'
 import {useGetTimeAgo} from '#/lib/hooks/useTimeAgo'
 import {useModerationCauseDescription} from '#/lib/moderation/useModerationCauseDescription'
 import {makeProfileLink} from '#/lib/routes/links'
+import {sanitizeHandle} from '#/lib/strings/handles'
 import {listUriToHref} from '#/lib/strings/url-helpers'
+import {
+  moderationOptsOverrideContext,
+  useModerationOptsOverride,
+} from '#/state/preferences/moderation-opts'
 import {useSession} from '#/state/session'
 import {atoms as a, useBreakpoints, useGutters, useTheme, web} from '#/alf'
 import {Admonition} from '#/components/Admonition'
@@ -19,6 +24,10 @@ import {AppealForm} from '#/components/moderation/AppealForm'
 import {type AppModerationCause} from '#/components/Pills'
 import {Text} from '#/components/Typography'
 import {IS_NATIVE} from '#/env'
+import {
+  type OtherViewerAccount,
+  useOtherViewerAccount,
+} from '#/features/actAsOtherAccount/ViewerAccount'
 
 export {useDialogControl as useModerationDetailsDialogControl} from '#/components/Dialog'
 
@@ -28,12 +37,24 @@ export interface ModerationDetailsDialogProps {
 }
 
 export function ModerationDetailsDialog(props: ModerationDetailsDialogProps) {
+  /*
+   * On web the dialog renders in a portal, outside any override in effect
+   * here, so carry it in: the cause is described with the moderation it was
+   * found by.
+   */
+  const moderationOptsOverride = useModerationOptsOverride()
+  const otherViewerAccount = useOtherViewerAccount()
   return (
     <Dialog.Outer
       control={props.control}
       nativeOptions={{preventExpansion: true}}>
-      <Dialog.Handle />
-      <ModerationDetailsDialogInner {...props} />
+      <moderationOptsOverrideContext.Provider value={moderationOptsOverride}>
+        <Dialog.Handle />
+        <ModerationDetailsDialogInner
+          {...props}
+          otherViewerAccount={otherViewerAccount}
+        />
+      </moderationOptsOverrideContext.Provider>
     </Dialog.Outer>
   )
 }
@@ -41,10 +62,20 @@ export function ModerationDetailsDialog(props: ModerationDetailsDialogProps) {
 function ModerationDetailsDialogInner({
   modcause,
   control,
+  otherViewerAccount,
 }: ModerationDetailsDialogProps & {
   control: Dialog.DialogOuterProps['control']
+  /**
+   * The account other than the current one that the content was read and
+   * moderated as, such as the account posting in the composer. The causes
+   * are then that account's, and nothing here acts as the current account.
+   */
+  otherViewerAccount?: OtherViewerAccount
 }) {
   const t = useTheme()
+  const otherViewerHandle = otherViewerAccount
+    ? sanitizeHandle(otherViewerAccount.handle, '@')
+    : undefined
   const xGutters = useGutters([0, 'base'])
   const {_} = useLingui()
   const desc = useModerationCauseDescription(modcause)
@@ -58,6 +89,7 @@ function ModerationDetailsDialogInner({
    * current user, where the label was not self-applied.
    */
   const canAppeal =
+    !otherViewerAccount &&
     modcause?.type === 'label' &&
     !!currentAccount &&
     modcause.label.src !== currentAccount.did &&
@@ -75,7 +107,12 @@ function ModerationDetailsDialogInner({
     if (modcause.source.type === 'list') {
       const list = modcause.source.list
       name = _(msg`User Blocked by List`)
-      description = (
+      description = otherViewerHandle ? (
+        <Trans>
+          This user is included in the {list.name} list, which{' '}
+          {otherViewerHandle} has blocked.
+        </Trans>
+      ) : (
         <Trans>
           This user is included in the{' '}
           <InlineLinkText
@@ -89,15 +126,24 @@ function ModerationDetailsDialogInner({
       )
     } else {
       name = _(msg`User Blocked`)
-      description = _(
-        msg`You have blocked this user. You cannot view their content.`,
-      )
+      description = otherViewerHandle
+        ? _(
+            msg`${otherViewerHandle} has blocked this user. It can’t view their content.`,
+          )
+        : _(msg`You have blocked this user. You cannot view their content.`)
     }
   } else if (modcause.type === 'blocked-by') {
-    name = _(msg`User Blocks You`)
-    description = _(
-      msg`This user has blocked you. You cannot view their content.`,
-    )
+    if (otherViewerHandle) {
+      name = _(msg`User Blocks ${otherViewerHandle}`)
+      description = _(
+        msg`This user has blocked ${otherViewerHandle}. It can’t view their content.`,
+      )
+    } else {
+      name = _(msg`User Blocks You`)
+      description = _(
+        msg`This user has blocked you. You cannot view their content.`,
+      )
+    }
   } else if (modcause.type === 'block-other') {
     name = _(msg`Content Not Available`)
     description = _(
@@ -107,7 +153,12 @@ function ModerationDetailsDialogInner({
     if (modcause.source.type === 'list') {
       const list = modcause.source.list
       name = _(msg`Account Muted by List`)
-      description = (
+      description = otherViewerHandle ? (
+        <Trans>
+          This user is included in the {list.name} list, which{' '}
+          {otherViewerHandle} has muted.
+        </Trans>
+      ) : (
         <Trans>
           This user is included in the{' '}
           <InlineLinkText
@@ -121,16 +172,23 @@ function ModerationDetailsDialogInner({
       )
     } else {
       name = _(msg`Account Muted`)
-      description = _(msg`You have muted this account.`)
+      description = otherViewerHandle
+        ? _(msg`${otherViewerHandle} has muted this account.`)
+        : _(msg`You have muted this account.`)
     }
   } else if (modcause.type === 'mute-word') {
     name = _(msg`Post Hidden by Muted Word`)
-    description = _(msg`You've chosen to hide a word or tag within this post.`)
+    description = otherViewerHandle
+      ? _(
+          msg`${otherViewerHandle} has chosen to hide a word or tag within this post.`,
+        )
+      : _(msg`You've chosen to hide a word or tag within this post.`)
   } else if (modcause.type === 'hidden') {
     name = _(msg`Post Hidden by You`)
     description = _(msg`You have hidden this post.`)
   } else if (modcause.type === 'reply-hidden') {
-    const isYou = currentAccount?.did === modcause.source.did
+    const isYou =
+      !otherViewerAccount && currentAccount?.did === modcause.source.did
     name = isYou
       ? _(msg`Reply Hidden by You`)
       : _(msg`Reply Hidden by Thread Author`)
@@ -269,18 +327,22 @@ function ModerationDetailsDialogInner({
                     t.atoms.text_contrast_medium,
                   ]}
                   numberOfLines={1}>
-                  <Trans>
-                    Source:{' '}
-                    <InlineLinkText
-                      label={sourceName}
-                      to={makeProfileLink({
-                        did: modcause.label.src,
-                        handle: '',
-                      })}
-                      onPress={() => control.close()}>
-                      {sourceName}
-                    </InlineLinkText>
-                  </Trans>
+                  {otherViewerAccount ? (
+                    <Trans>Source: {sourceName}</Trans>
+                  ) : (
+                    <Trans>
+                      Source:{' '}
+                      <InlineLinkText
+                        label={sourceName}
+                        to={makeProfileLink({
+                          did: modcause.label.src,
+                          handle: '',
+                        })}
+                        onPress={() => control.close()}>
+                        {sourceName}
+                      </InlineLinkText>
+                    </Trans>
+                  )}
                 </Text>
                 {modcause.label.exp && (
                   <View>

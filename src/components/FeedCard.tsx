@@ -30,6 +30,7 @@ import * as Prompt from '#/components/Prompt'
 import {RichText, type RichTextProps} from '#/components/RichText'
 import * as Toast from '#/components/Toast'
 import {Text} from '#/components/Typography'
+import {useOtherViewerAccountDid} from '#/features/actAsOtherAccount/ViewerAccount'
 import {useActiveLiveEventFeedUris} from '#/features/liveEvents/context'
 import {type app} from '#/lexicons'
 import type * as bsky from '#/types/bsky'
@@ -74,14 +75,17 @@ export function Link({
   ...props
 }: Props & Omit<LinkProps, 'to' | 'label'>) {
   const queryClient = useQueryClient()
+  const otherViewerDid = useOtherViewerAccountDid()
 
   const href = useMemo(() => {
     return createProfileFeedHref({feed: view})
   }, [view])
 
   useEffect(() => {
+    // Another account's view, such as its like, is not the current account's.
+    if (otherViewerDid) return
     precacheFeedFromGeneratorView(queryClient, view)
-  }, [view, queryClient])
+  }, [view, queryClient, otherViewerDid])
 
   return (
     <InternalLink
@@ -269,7 +273,12 @@ export function SaveButton({
   onSavedFeedChange?: (action: SavedFeedAction) => void
 } & Partial<ButtonProps>) {
   const {hasSession} = useSession()
-  if (!hasSession) return null
+  /*
+   * Saving acts on the current account's feeds, which another account's view
+   * of the feed says nothing about.
+   */
+  const otherViewerDid = useOtherViewerAccountDid()
+  if (!hasSession || otherViewerDid) return null
   return (
     <SaveButtonInner
       view={view}
@@ -293,11 +302,14 @@ function SaveButtonInner({
   onSavedFeedChange?: (action: SavedFeedAction) => void
 } & Partial<ButtonProps>) {
   const {t: l} = useLingui()
+  // SaveButton renders this only where the feed is the current account's view.
+  /* oxlint-disable bsky-internal/require-named-account */
   const {data: preferences} = usePreferencesQuery()
   const {isPending: isAddSavedFeedPending, mutateAsync: saveFeeds} =
     useAddSavedFeedsMutation()
   const {isPending: isRemovePending, mutateAsync: removeFeed} =
     useRemoveFeedMutation()
+  /* oxlint-enable bsky-internal/require-named-account */
 
   const uri = view.uri
   const type = view.uri.includes('app.bsky.feed.generator') ? 'feed' : 'list'

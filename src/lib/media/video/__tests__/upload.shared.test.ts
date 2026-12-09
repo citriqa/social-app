@@ -1,11 +1,19 @@
 import {type Client} from '@atproto/lex'
 
-import {com} from '#/lexicons'
+import {
+  UPLOAD_LIMIT_REACHED_MESSAGE,
+  UploadLimitError,
+} from '#/lib/media/video/errors'
+import {type app, com} from '#/lexicons'
 import {
   getServiceAuthToken,
+  getVideoUploadLimits,
   SERVICE_AUTH_TTL_SEC,
   serviceAuthExp,
 } from '../upload.shared'
+import {createVideoServiceClient} from '../util'
+
+jest.mock('../util', () => ({createVideoServiceClient: jest.fn()}))
 
 function createClient() {
   const call = jest.fn().mockResolvedValue({token: 'token'})
@@ -66,5 +74,29 @@ describe('getServiceAuthToken', () => {
       }),
     ).rejects.toThrow('Invalid service auth exp')
     expect(call).not.toHaveBeenCalled()
+  })
+})
+
+describe('getVideoUploadLimits', () => {
+  function mockLimits(limits: app.bsky.video.getUploadLimits.$OutputBody) {
+    jest.mocked(createVideoServiceClient).mockReturnValue({
+      call: jest.fn().mockResolvedValue(limits),
+    } as unknown as ReturnType<typeof createVideoServiceClient>)
+  }
+
+  it('passes on the video service’s reason the account can’t upload', async () => {
+    mockLimits({canUpload: false, message: 'Uploading is disabled'})
+    const {client} = createClient()
+    await expect(getVideoUploadLimits(client)).rejects.toEqual(
+      new UploadLimitError('Uploading is disabled'),
+    )
+  })
+
+  it('leaves wording a limit without a reason to whoever shows it', async () => {
+    mockLimits({canUpload: false})
+    const {client} = createClient()
+    await expect(getVideoUploadLimits(client)).rejects.toEqual(
+      new UploadLimitError(UPLOAD_LIMIT_REACHED_MESSAGE),
+    )
   })
 })

@@ -409,6 +409,105 @@
     },
     {
       "files": [
+        "src/components/FeedCard.tsx",
+        "src/components/ListCard.tsx",
+        "src/components/Post/Embed/**/*.{ts,tsx}",
+        "src/components/dms/ChatInvite/**/*.{ts,tsx}",
+        "src/components/StarterPack/StarterPackCard.tsx",
+        "src/components/atmosphere/*.{ts,tsx}",
+        "src/components/atmosphere/{Gallery,Likes,PhotoCard,StandardSite}/**/*.{ts,tsx}",
+        "src/view/com/util/PostMeta.tsx"
+      ],
+      "rules": {
+        "bsky-internal/require-named-account": [
+          "error",
+          {
+            "implicitImports": [
+              {
+                "source": "#/state/session",
+                "names": [
+                  "useAppviewClient",
+                  "usePdsClient",
+                  "useChatClient",
+                  "useMaybePdsClient",
+                  "useMaybeChatClient"
+                ]
+              },
+              {
+                "source": "#/state/queries/preferences",
+                "names": [
+                  "useAddSavedFeedsMutation",
+                  "useRemoveFeedMutation"
+                ]
+              },
+              {
+                "source": "#/state/queries/profile",
+                "names": [
+                  "useProfilesQuery"
+                ]
+              },
+              {
+                "source": "#/state/queries/post",
+                "names": [
+                  "useGetPost",
+                  "useGetPosts",
+                  "usePostLikeMutationQueue",
+                  "usePostRepostMutationQueue"
+                ]
+              },
+              {
+                "source": "#/state/queries/bookmarks/useBookmarkMutation",
+                "names": [
+                  "useBookmarkMutation"
+                ]
+              },
+              {
+                "source": "#/state/queries/join-links",
+                "names": [
+                  "usePrefetchJoinLinkPreviews",
+                  "useGetJoinLinkPreview"
+                ]
+              },
+              {
+                "source": "#/state/cache/profile-shadow",
+                "names": [
+                  "useProfileShadow",
+                  "useMaybeProfileShadow"
+                ]
+              }
+            ],
+            "hooksTakingAccount": [
+              "useResolveLinkQuery",
+              "useActorAutocompleteQuery",
+              "useActorAutocompleteFn",
+              "useMyListsQuery",
+              "usePostInteractionSettingsQuery",
+              "usePostInteractionSettingsMutation",
+              "usePreferencesQuery",
+              "useMyLabelersQuery",
+              "useLabelersDetailedInfoQuery",
+              "usePostQuery",
+              "useProfileQuery",
+              "useJoinLinkPreviewsQuery"
+            ],
+            "currentAccountCacheWrites": [
+              "precacheFeedFromGeneratorView",
+              "precacheList",
+              "precacheStarterPack",
+              "precachePost",
+              "precacheConvoQuery",
+              "unstableCacheProfileView"
+            ],
+            "viewerHooks": [
+              "useOtherViewerAccountDid",
+              "useViewerAccountDid"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
         "src/view/com/composer/**/*.{ts,tsx}",
         "src/features/actAsOtherAccount/**/*.{ts,tsx}",
         "src/components/Post/Embed/LazyQuoteEmbed.tsx"
@@ -482,7 +581,8 @@
               "useMyLabelersQuery",
               "useLabelersDetailedInfoQuery",
               "usePostQuery",
-              "useProfileQuery"
+              "useProfileQuery",
+              "useJoinLinkPreviewsQuery"
             ],
             "currentAccountCacheWrites": [
               "precacheFeedFromGeneratorView",

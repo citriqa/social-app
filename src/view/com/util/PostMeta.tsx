@@ -12,6 +12,7 @@ import {sanitizeDisplayName} from '#/lib/strings/display-names'
 import {sanitizeHandle} from '#/lib/strings/handles'
 import {niceDate} from '#/lib/strings/time'
 import {useProfileShadow} from '#/state/cache/profile-shadow'
+import {castAsShadow} from '#/state/cache/types'
 import {unstableCacheProfileView} from '#/state/queries/profile'
 import {atoms as a, useTheme, web} from '#/alf'
 import {WebOnlyInlineLinkText} from '#/components/Link'
@@ -20,6 +21,7 @@ import {ProfileBadges} from '#/components/ProfileBadges'
 import {ProfileHoverCard} from '#/components/ProfileHoverCard'
 import {Text} from '#/components/Typography'
 import {IS_ANDROID} from '#/env'
+import {useOtherViewerAccountDid} from '#/features/actAsOtherAccount/ViewerAccount'
 import {useActorStatus} from '#/features/liveNow'
 import {type app} from '#/lexicons'
 import {TimeElapsed} from './TimeElapsed'
@@ -43,19 +45,28 @@ let PostMeta = (opts: PostMetaOpts): React.ReactNode => {
   const t = useTheme()
   const {i18n, _} = useLingui()
 
-  const author = useProfileShadow(opts.author)
+  /*
+   * Shown as another account (see `ViewerAccountProvider`), the author is that
+   * account's view: the profile shadow, which holds the current account's own
+   * changes such as a follow or block, does not apply, nothing is cached for
+   * the current account, and hover cards, which read and act as the current
+   * account, are not offered.
+   */
+  const otherViewerDid = useOtherViewerAccountDid()
+  const shadowedAuthor = useProfileShadow(opts.author)
+  const author = otherViewerDid ? castAsShadow(opts.author) : shadowedAuthor
   const displayName = author.displayName || author.handle
   const handle = author.handle
   const profileLink = makeProfileLink(author)
   const queryClient = useQueryClient()
   const onOpenAuthor = opts.onOpenAuthor
   const onBeforePressAuthor = useCallback(() => {
-    unstableCacheProfileView(queryClient, author)
+    if (!otherViewerDid) unstableCacheProfileView(queryClient, author)
     onOpenAuthor?.()
-  }, [queryClient, author, onOpenAuthor])
+  }, [queryClient, author, onOpenAuthor, otherViewerDid])
   const onBeforePressPost = useCallback(() => {
-    unstableCacheProfileView(queryClient, author)
-  }, [queryClient, author])
+    if (!otherViewerDid) unstableCacheProfileView(queryClient, author)
+  }, [queryClient, author, otherViewerDid])
 
   const timestampLabel = niceDate(i18n, opts.timestamp)
   const {isActive: live} = useActorStatus(author)
@@ -82,12 +93,13 @@ let PostMeta = (opts: PostMetaOpts): React.ReactNode => {
             type={author.associated?.labeler ? 'labeler' : 'user'}
             live={live}
             hideLiveBadge
-            disableNavigation={opts.linkDisabled}
+            disableNavigation={opts.linkDisabled || !!otherViewerDid}
+            disableHoverCard={!!otherViewerDid}
           />
         </View>
       )}
       <View style={[a.flex_row, a.align_end, a.flex_shrink]}>
-        <ProfileHoverCard did={author.did}>
+        <ProfileHoverCard did={author.did} disable={!!otherViewerDid}>
           <View style={[a.flex_row, a.align_end, a.flex_shrink]}>
             <MaybeLinkText
               emoji

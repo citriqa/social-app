@@ -8,7 +8,6 @@ import {makeProfileLink} from '#/lib/routes/links'
 import {shareUrl} from '#/lib/sharing'
 import {sanitizeHandle} from '#/lib/strings/handles'
 import {useModerationOpts} from '#/state/preferences/moderation-opts'
-import {useSession} from '#/state/session'
 import {formatCount} from '#/view/com/util/numeric/format'
 import {atoms as a, useTheme} from '#/alf'
 import {AppName} from '#/components/atmosphere/AppName'
@@ -35,6 +34,7 @@ import {PlusLarge_Stroke2_Corner0_Rounded as PlusIcon} from '#/components/icons/
 import {InlineLinkText, Link} from '#/components/Link'
 import {Text} from '#/components/Typography'
 import {IS_NATIVE} from '#/env'
+import {useViewerAccountDid} from '#/features/actAsOtherAccount/ViewerAccount'
 import {type app, site} from '#/lexicons'
 
 type PublicationView = app.bsky.embed.external.ViewArticlePublication
@@ -272,7 +272,7 @@ function Subscribers({view}: {view: PublicationView}) {
   const {t: l, i18n} = useLingui()
   const t = useTheme()
   const moderationOpts = useModerationOpts()
-  const {currentAccount} = useSession()
+  const viewerDid = useViewerAccountDid()
   const count = useAtmosphereLikeCount(toSubscribableView(view), 'subscribe')
   const knownCount = view.viewer?.knownSubscriberCount ?? 0
 
@@ -280,7 +280,7 @@ function Subscribers({view}: {view: PublicationView}) {
   const profiles = (known.length ? known : (view.subscribers ?? []))
     .filter(
       profile =>
-        profile.did !== currentAccount?.did &&
+        profile.did !== viewerDid &&
         !!moderationOpts &&
         !isActorHidden(profile, moderationOpts),
     )

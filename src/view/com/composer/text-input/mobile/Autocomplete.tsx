@@ -6,6 +6,7 @@ import {Trans} from '@lingui/react/macro'
 import {PressableScale} from '#/lib/custom-animations/PressableScale'
 import {sanitizeDisplayName} from '#/lib/strings/display-names'
 import {sanitizeHandle} from '#/lib/strings/handles'
+import {useModerationOptsOverride} from '#/state/preferences/moderation-opts'
 import {useActorAutocompleteQuery} from '#/state/queries/actor-autocomplete'
 import {UserAvatar} from '#/view/com/util/UserAvatar'
 import {atoms as a, platform, useTheme} from '#/alf'
@@ -23,6 +24,7 @@ export function Autocomplete({
   onSelect: (item: string) => void
 }) {
   const t = useTheme()
+  const moderationOverride = useModerationOptsOverride()
 
   const isActive = !!prefix
   const {data: suggestions, isFetching} = useActorAutocompleteQuery(
@@ -32,7 +34,12 @@ export function Autocomplete({
     {accountDid},
   )
 
-  if (!isActive) return null
+  /*
+   * Nothing is suggested until the posting account's moderation settings are
+   * ready. If they fail to load, the composer explains why.
+   */
+  if (!isActive || moderationOverride?.status === 'error') return null
+  const isLoading = isFetching || moderationOverride?.status === 'loading'
 
   return (
     <Animated.View
@@ -62,7 +69,7 @@ export function Autocomplete({
         })
       ) : (
         <Text style={[a.text_md, a.px_sm, a.py_md]}>
-          {isFetching ? <Trans>Loading...</Trans> : <Trans>No result</Trans>}
+          {isLoading ? <Trans>Loading...</Trans> : <Trans>No result</Trans>}
         </Text>
       )}
     </Animated.View>

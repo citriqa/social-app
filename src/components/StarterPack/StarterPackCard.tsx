@@ -9,7 +9,6 @@ import {sanitizeHandle} from '#/lib/strings/handles'
 import {getStarterPackOgCard} from '#/lib/strings/starter-pack'
 import {precacheResolvedUri} from '#/state/queries/resolve-uri'
 import {precacheStarterPack} from '#/state/queries/starter-packs'
-import {useSession} from '#/state/session'
 import {atoms as a, useTheme} from '#/alf'
 import {StarterPackMultiPathLarge as StarterPackIcon} from '#/components/icons/StarterPack'
 import {
@@ -17,6 +16,10 @@ import {
   type LinkProps as BaseLinkProps,
 } from '#/components/Link'
 import {Text} from '#/components/Typography'
+import {
+  useOtherViewerAccountDid,
+  useViewerAccountDid,
+} from '#/features/actAsOtherAccount/ViewerAccount'
 import {app} from '#/lexicons'
 import * as bsky from '#/types/bsky'
 
@@ -42,8 +45,8 @@ export function Card({
 
   const {t: l} = useLingui()
   const t = useTheme()
-  const {currentAccount} = useSession()
-  const isOwnStarterPack = creator?.did === currentAccount?.did
+  const viewerDid = useViewerAccountDid()
+  const isOwnStarterPack = !!viewerDid && creator?.did === viewerDid
 
   if (!bsky.isType(app.bsky.graph.starterpack, record)) {
     return null
@@ -93,6 +96,7 @@ export function useStarterPackLink({
 }) {
   const {t: l} = useLingui()
   const qc = useQueryClient()
+  const otherViewerDid = useOtherViewerAccountDid()
   const {rkey, handleOrDid} = useMemo(() => {
     const rkey = new AtUri(view.uri).rkey
     const {creator} = view
@@ -100,7 +104,10 @@ export function useStarterPackLink({
   }, [view])
   const precache = () => {
     precacheResolvedUri(qc, view.creator.handle, view.creator.did)
-    precacheStarterPack(qc, view)
+    // Another account's view of the starter pack is not the current account's.
+    if (!otherViewerDid) {
+      precacheStarterPack(qc, view)
+    }
   }
 
   return {
@@ -122,6 +129,7 @@ export function Link({
 }) {
   const {t: l} = useLingui()
   const queryClient = useQueryClient()
+  const otherViewerDid = useOtherViewerAccountDid()
   const {record} = starterPack
   const {rkey, handleOrDid} = useMemo(() => {
     const rkey = new AtUri(starterPack.uri).rkey
@@ -143,7 +151,10 @@ export function Link({
           starterPack.creator.handle,
           starterPack.creator.did,
         )
-        precacheStarterPack(queryClient, starterPack)
+        // Another account's view of the starter pack is not the current account's.
+        if (!otherViewerDid) {
+          precacheStarterPack(queryClient, starterPack)
+        }
       }}
       style={[a.flex_col, a.align_start]}>
       {children}

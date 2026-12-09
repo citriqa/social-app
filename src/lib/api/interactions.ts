@@ -12,8 +12,8 @@ import {type app} from '#/lexicons'
 
 /**
  * Why an account cannot publish a post that replies to or quotes another, as
- * that account sees the post it replies to or quotes. Publishing checks these
- * rules before it writes anything.
+ * that account sees the post it replies to or quotes. Both the composer's
+ * check when choosing who to post as and the publish itself use these rules.
  */
 export type InteractionBlock =
   /** It cannot see the post being replied to. */

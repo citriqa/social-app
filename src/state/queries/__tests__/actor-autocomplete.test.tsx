@@ -3,6 +3,7 @@ import {type DidString} from '@atproto/syntax'
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query'
 import {act, renderHook, waitFor} from '@testing-library/react-native'
 
+import {type ModerationOptsLoadable} from '#/state/preferences/moderation-opts'
 import {
   RQKEY,
   useActorAutocompleteFn,
@@ -11,6 +12,8 @@ import {
 
 const ALICE = 'did:plc:alice' as DidString
 const BOB = 'did:plc:bob' as DidString
+
+let mockOverride: ModerationOptsLoadable | undefined
 
 const mockSearch = {
   [ALICE]: jest.fn(),
@@ -24,17 +27,40 @@ jest.mock('#/state/session', () => ({
 }))
 jest.mock('../../preferences/moderation-opts', () => ({
   useModerationOpts: () => undefined,
+  useModerationOptsOverride: () => mockOverride,
 }))
 // The constants only, not the app shell the preferences queries pull in.
 jest.mock('../preferences', () => jest.requireActual('../preferences/const'))
 
 const CAROL = {did: 'did:plc:carol', handle: 'carol.test'}
 
+const READY_OVERRIDE: ModerationOptsLoadable = {
+  status: 'ready',
+  value: {
+    userDid: BOB,
+    prefs: {
+      adultContentEnabled: false,
+      labels: {},
+      labelers: [],
+      mutedWords: [],
+      hiddenPosts: [],
+    },
+  },
+}
+const NOT_READY_OVERRIDES: [string, ModerationOptsLoadable][] = [
+  ['are loading', {status: 'loading'}],
+  [
+    'failed to load',
+    {status: 'error', error: new Error('offline'), retry: () => {}},
+  ],
+]
+
 function makeWrapper(
   queryClient = new QueryClient({
     defaultOptions: {queries: {retry: false}},
   }),
 ) {
+  mockOverride = undefined
   for (const search of Object.values(mockSearch)) {
     search.mockReset().mockResolvedValue({actors: []})
   }
@@ -88,6 +114,66 @@ describe('useActorAutocompleteFn', () => {
     const suggestions = await act(() => pending)
     expect(suggestions.map(actor => actor.handle)).toEqual(['dave.test'])
     expect(mockSearch[BOB]).toHaveBeenCalledTimes(1)
+  })
+
+  it('suggests nobody until overriding moderation settings are ready', async () => {
+    const {result, rerender} = setup()
+    mockSearch[BOB].mockResolvedValue({actors: [CAROL]})
+
+    mockOverride = {status: 'loading'}
+    rerender({accountDid: BOB})
+    await expect(result.current({query: 'carol'})).resolves.toEqual([])
+    expect(mockSearch[BOB]).not.toHaveBeenCalled()
+
+    mockOverride = READY_OVERRIDE
+    rerender({accountDid: BOB})
+    const suggestions = await result.current({query: 'carol'})
+    expect(suggestions.map(actor => actor.handle)).toEqual(['carol.test'])
+  })
+
+  it('suggests nobody under overriding moderation settings that failed', async () => {
+    const {result, rerender} = setup()
+    mockSearch[BOB].mockResolvedValue({actors: [CAROL]})
+
+    mockOverride = {
+      status: 'error',
+      error: new Error('offline'),
+      retry: () => {},
+    }
+    rerender({accountDid: BOB})
+
+    await expect(result.current({query: 'carol'})).resolves.toEqual([])
+  })
+})
+
+describe('useActorAutocompleteQuery', () => {
+  function setupQuery(override: ModerationOptsLoadable | undefined) {
+    const wrapper = makeWrapper()
+    mockOverride = override
+    mockSearch[BOB].mockResolvedValue({actors: [CAROL]})
+    return renderHook(
+      () => useActorAutocompleteQuery('carol', false, 8, {accountDid: BOB}),
+      {wrapper},
+    )
+  }
+
+  it.each(NOT_READY_OVERRIDES)(
+    'suggests nobody while overriding moderation settings %s',
+    async (_, override) => {
+      const {result} = setupQuery(override)
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true))
+      expect(result.current.data).toEqual([])
+    },
+  )
+
+  it('suggests accounts once overriding moderation settings are ready', async () => {
+    const {result} = setupQuery(READY_OVERRIDE)
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(result.current.data?.map(actor => actor.handle)).toEqual([
+      'carol.test',
+    ])
   })
 })
 

@@ -38,6 +38,10 @@ export interface ComposerOptsPostRef {
   langs?: string[]
   author: app.bsky.actor.defs.ProfileViewBasic
   embed?: app.bsky.feed.defs.PostView['embed']
+  /**
+   * The post's moderation as the current account sees it. When posting as
+   * another account, the composer moderates the post as that account instead.
+   */
   moderation?: ModerationDecision
 }
 

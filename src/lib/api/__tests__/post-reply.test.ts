@@ -41,11 +41,11 @@ function thread(): ThreadDraft {
   }
 }
 
-/** Publishes a reply, as an account whose view of the parent post is given. */
-function reply(parent: {
+/** Publishes a reply as Bob, whose view of the parent post is given. */
+function replyAsBob(parent: {
   viewer?: {replyDisabled?: boolean}
   author: {
-    viewer?: {blocking?: string; blockedBy?: boolean}
+    viewer?: {blocking?: string; blockedBy?: boolean; blockingByList?: object}
   }
 }) {
   const appviewCall = jest.fn((method: unknown) =>
@@ -69,18 +69,19 @@ function reply(parent: {
       thread: thread(),
       replyTo: PARENT,
       clients: {
-        did: 'did:plc:alice',
+        did: 'did:plc:bob',
         appviewClient: {call: appviewCall} as never,
         chatClient: {} as never,
-        pdsClient: {call: pdsCall, assertDid: 'did:plc:alice'} as never,
+        pdsClient: {call: pdsCall, assertDid: 'did:plc:bob'} as never,
       },
+      currentAccountDid: 'did:plc:alice',
     }),
   }
 }
 
 describe('post, replying', () => {
   it('refuses a reply the thread’s settings do not allow', async () => {
-    const {result, pdsCall} = reply({
+    const {result, pdsCall} = replyAsBob({
       viewer: {replyDisabled: true},
       author: {},
     })
@@ -92,15 +93,19 @@ describe('post, replying', () => {
   it.each([
     ['the author blocks the posting account', {blockedBy: true}],
     ['the posting account blocks the author', {blocking: 'at://block'}],
+    [
+      'the posting account blocks the author through a list',
+      {blockingByList: {}},
+    ],
   ])('refuses a reply when %s', async (_, authorViewer) => {
-    const {result, pdsCall} = reply({author: {viewer: authorViewer}})
+    const {result, pdsCall} = replyAsBob({author: {viewer: authorViewer}})
 
     await expect(result).rejects.toBeInstanceOf(ReplyNotAllowedError)
     expect(pdsCall).not.toHaveBeenCalled()
   })
 
   it('publishes a reply that is allowed', async () => {
-    const {result, pdsCall} = reply({author: {viewer: {}}})
+    const {result, pdsCall} = replyAsBob({author: {viewer: {}}})
 
     await expect(result).resolves.toMatchObject({uris: [expect.any(String)]})
     expect(pdsCall).toHaveBeenCalledTimes(1)

@@ -2,6 +2,7 @@ import {TID} from '@atproto/common-web'
 import {type $Typed, type Client} from '@atproto/lex'
 import {
   type AtUriString,
+  type DidString,
   toDatetimeString,
   type UriString,
 } from '@atproto/syntax'
@@ -34,6 +35,7 @@ import {
   threadgateAllowUISettingToAllowRecordValue,
 } from '#/state/queries/threadgate'
 import {type AccountClients} from '#/state/session'
+import {getOtherAccountDid} from '#/state/session/other-account'
 import {
   type EmbedDraft,
   type PostDraft,
@@ -62,6 +64,11 @@ interface PostOpts {
    * link thumbnails, video captions) goes to the account's own PDS.
    */
   clients: AccountClients
+  /**
+   * The current account, whose caches what is read as the account publishing
+   * shares only when it is the same one. See `getOtherAccountDid`.
+   */
+  currentAccountDid: DidString | undefined
 }
 
 export async function post(queryClient: QueryClient, opts: PostOpts) {
@@ -99,6 +106,7 @@ export async function post(queryClient: QueryClient, opts: PostOpts) {
       opts.clients.appviewClient,
       opts.clients.chatClient,
       opts.clients.pdsClient,
+      getOtherAccountDid(opts.clients.did, opts.currentAccountDid),
       queryClient,
       draft,
       opts.onStateChange,
@@ -251,7 +259,8 @@ async function resolveReply(appviewClient: Client, replyTo: string) {
   const parentPost = data.posts[0]
   /*
    * The composer checks whether a reply is allowed before it opens, but a
-   * block or the thread's reply settings may have changed since.
+   * block or the thread's reply settings may have changed since, and it
+   * checks as the current account, which need not be the one posting.
    */
   switch (getReplyBlock(parentPost)) {
     case 'reply-not-visible':
@@ -282,6 +291,8 @@ async function resolveEmbed(
   appviewClient: Client,
   chatClient: Client,
   pdsClient: Client,
+  /** The account publishing, unless it is the current one. */
+  otherAccountDid: DidString | undefined,
   queryClient: QueryClient,
   draft: PostDraft,
   onStateChange: ((state: string) => void) | undefined,
@@ -292,12 +303,14 @@ async function resolveEmbed(
         appviewClient,
         chatClient,
         pdsClient,
+        otherAccountDid,
         queryClient,
         draft.embed,
         onStateChange,
       ),
       resolveRecord(
         {appviewClient, chatClient},
+        otherAccountDid,
         queryClient,
         draft.embed.quote.uri,
       ),
@@ -321,6 +334,7 @@ async function resolveEmbed(
     appviewClient,
     chatClient,
     pdsClient,
+    otherAccountDid,
     queryClient,
     draft.embed,
     onStateChange,
@@ -333,6 +347,7 @@ async function resolveEmbed(
     const resolvedLink = await fetchResolveLinkQuery(queryClient, {
       url: quoteLink,
       clients: {appviewClient, chatClient},
+      otherAccountDid,
     })
     // A link to a post, which a short link may be, quotes it.
     if (resolvedLink.type === 'record') {
@@ -340,6 +355,7 @@ async function resolveEmbed(
         $type: 'app.bsky.embed.record',
         record: await resolveRecord(
           {appviewClient, chatClient},
+          otherAccountDid,
           queryClient,
           quoteLink,
         ),
@@ -353,6 +369,8 @@ async function resolveMedia(
   appviewClient: Client,
   chatClient: Client,
   pdsClient: Client,
+  /** The account publishing, unless it is the current one. */
+  otherAccountDid: DidString | undefined,
   queryClient: QueryClient,
   embedDraft: EmbedDraft,
   onStateChange: ((state: string) => void) | undefined,
@@ -487,6 +505,7 @@ async function resolveMedia(
     const resolvedLink = await fetchResolveLinkQuery(queryClient, {
       url: embedDraft.link.uri,
       clients: {appviewClient, chatClient},
+      otherAccountDid,
     })
     if (resolvedLink.type === 'external') {
       let blob: app.bsky.embed.external.External['thumb']
@@ -529,14 +548,21 @@ async function resolveMedia(
 
 async function resolveRecord(
   clients: LinkResolvers,
+  /** The account publishing, unless it is the current one. */
+  otherAccountDid: DidString | undefined,
   queryClient: QueryClient,
   uri: string,
 ): Promise<com.atproto.repo.strongRef.Main> {
   /*
    * The composer resolved the quote as it was added, but a block or quote
-   * setting may have changed since.
+   * setting may have changed since, and it may have resolved it as another
+   * account than the one posting.
    */
-  const check = await getQuoteBlockForLink(queryClient, {url: uri, clients})
+  const check = await getQuoteBlockForLink(queryClient, {
+    url: uri,
+    clients,
+    otherAccountDid,
+  })
   switch (check.block) {
     case 'quote-not-visible':
       throw new PostNotFoundError()

@@ -3,6 +3,7 @@ import {I18nProvider} from '@lingui/react'
 import {render as baseRender, screen} from '@testing-library/react-native'
 
 import {shareUrl} from '#/lib/sharing'
+import {ViewerAccountProvider} from '#/features/actAsOtherAccount/ViewerAccount'
 import {type app} from '#/lexicons'
 import {PublicationCard} from '../PublicationCard'
 
@@ -27,8 +28,9 @@ jest.mock('#/lib/sharing', () => ({shareUrl: jest.fn()}))
 jest.mock('#/state/preferences/moderation-opts', () => ({
   useModerationOpts: () => ({}),
 }))
+let mockCurrentAccount: {did: string} | undefined
 jest.mock('#/state/session', () => ({
-  useSession: () => ({currentAccount: undefined}),
+  useSession: () => ({currentAccount: mockCurrentAccount}),
 }))
 jest.mock('#/components/atmosphere/moderation', () => ({
   isActorHidden: () => false,
@@ -109,6 +111,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockIsNative = false
   mockLongPresses.length = 0
+  mockCurrentAccount = undefined
 })
 
 describe('subscribers', () => {
@@ -133,6 +136,25 @@ describe('subscribers', () => {
 
     expect(screen.getByText('1 subscriber')).toBeTruthy()
     expect(screen.queryByTestId('avatarStack')).toBeNull()
+  })
+
+  /*
+   * Shown as another account, such as a link preview in the composer posting
+   * as it, the subscribers are that account's known subscribers, so it is the
+   * one left out of them, not the current account.
+   */
+  it('leaves out the account it is shown to', () => {
+    mockCurrentAccount = {did: 'did:plc:current'}
+    const reader = {did: 'did:plc:reader', handle: 'reader.test'} as const
+    render(
+      <ViewerAccountProvider accountDid="did:plc:reader" handle="reader.test">
+        <PublicationCard view={{...view, subscribers: [reader]}} />
+      </ViewerAccountProvider>,
+    )
+    expect(screen.queryByTestId('avatarStack')).toBeNull()
+
+    render(<PublicationCard view={{...view, subscribers: [reader]}} />)
+    expect(screen.getByTestId('avatarStack')).toBeTruthy()
   })
 
   it('omits the row without subscribers', () => {

@@ -65,21 +65,36 @@ function parseVideoMimeType(localRefPath: string): string {
 export async function composerStateToDraft(
   clients: LinkResolvers,
   state: ComposerState,
+  {
+    freshLocalRefs = false,
+  }: {
+    /**
+     * Give all media new localRef paths rather than reuse the ones they were
+     * loaded from, so the draft shares no media file with the draft it was
+     * loaded from, as when it is saved to another account's drafts.
+     */
+    freshLocalRefs?: boolean
+  } = {},
 ): Promise<{
   draft: app.bsky.draft.defs.Draft
   localRefPaths: Map<string, string>
+  /** The localRef path each image was saved under, by its source ID. */
+  imageLocalRefPaths: Map<string, string>
 }> {
   const localRefPaths = new Map<string, string>()
-  const loadedVideoLocalRefs = getLoadedVideoLocalRefs(state.loadedMediaMap)
+  const imageLocalRefPaths = new Map<string, string>()
+  const loadedVideoLocalRefs = freshLocalRefs
+    ? new Map<string, string>()
+    : getLoadedVideoLocalRefs(state.loadedMediaMap)
 
   const posts: app.bsky.draft.defs.DraftPost[] = await Promise.all(
     state.thread.posts.map(post => {
-      return postDraftToServerPost(
-        clients,
-        post,
+      return postDraftToServerPost(clients, post, {
         localRefPaths,
+        imageLocalRefPaths,
         loadedVideoLocalRefs,
-      )
+        freshLocalRefs,
+      })
     }),
   )
 
@@ -98,7 +113,7 @@ export async function composerStateToDraft(
         : undefined,
   }
 
-  return {draft, localRefPaths}
+  return {draft, localRefPaths, imageLocalRefPaths}
 }
 
 /**
@@ -107,8 +122,17 @@ export async function composerStateToDraft(
 async function postDraftToServerPost(
   clients: LinkResolvers,
   post: PostDraft,
-  localRefPaths: Map<string, string>,
-  loadedVideoLocalRefs: Map<string, string>,
+  {
+    localRefPaths,
+    imageLocalRefPaths,
+    loadedVideoLocalRefs,
+    freshLocalRefs,
+  }: {
+    localRefPaths: Map<string, string>
+    imageLocalRefPaths: Map<string, string>
+    loadedVideoLocalRefs: Map<string, string>
+    freshLocalRefs: boolean
+  },
 ): Promise<app.bsky.draft.defs.DraftPost> {
   const draftPost: app.bsky.draft.defs.DraftPost = {
     $type: 'app.bsky.draft.defs#draftPost',
@@ -134,7 +158,11 @@ async function postDraftToServerPost(
     ) {
       draftPost.embedGallery = {
         $type: 'app.bsky.draft.defs#draftEmbedGallery',
-        items: serializeImages(post.embed.media.images, localRefPaths),
+        items: serializeImages(post.embed.media.images, {
+          localRefPaths,
+          imageLocalRefPaths,
+          freshLocalRefs,
+        }),
       }
     } else if (post.embed.media.type === 'video') {
       const video = await serializeVideo(
@@ -184,19 +212,28 @@ async function postDraftToServerPost(
 
 /**
  * Serialize images to server format with localRef paths.
- * Reuses existing localRefPath if present (when editing a draft),
- * otherwise generates a new one.
+ * Reuses existing localRefPath if present (when editing a draft), unless
+ * `freshLocalRefs`, otherwise generates a new one.
  */
 function serializeImages(
   images: ComposerImage[],
-  localRefPaths: Map<string, string>,
+  {
+    localRefPaths,
+    imageLocalRefPaths,
+    freshLocalRefs,
+  }: {
+    localRefPaths: Map<string, string>
+    imageLocalRefPaths: Map<string, string>
+    freshLocalRefs: boolean
+  },
 ): app.bsky.draft.defs.DraftEmbedGalleryItems {
   return images.map(image => {
     const sourcePath = image.transformed?.path || image.source.path
     // Reuse existing localRefPath if present (editing draft), otherwise generate new
-    const isReusing = !!image.localRefPath
-    const localRefPath = image.localRefPath || `image:${nanoid()}`
+    const isReusing = !!image.localRefPath && !freshLocalRefs
+    const localRefPath = isReusing ? image.localRefPath! : `image:${nanoid()}`
     localRefPaths.set(localRefPath, sourcePath)
+    imageLocalRefPaths.set(image.source.id, localRefPath)
 
     logger.debug('serializing image', {
       localRefPath,

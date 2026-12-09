@@ -1,31 +1,35 @@
 import {useMemo} from 'react'
-import {View} from 'react-native'
-import {type DidString} from '@atproto/syntax'
 
+import {useIsModerationOptsSettled} from '#/state/preferences/moderation-opts'
 import {createEmbedViewRecordFromPost} from '#/state/queries/postgate/util'
 import {useResolveLinkQuery} from '#/state/queries/resolve-link'
-import {atoms as a, useTheme} from '#/alf'
+import {ModerationPlaceholder} from '#/components/moderation/ModerationOptsGate'
 import {QuoteEmbed} from '#/components/Post/Embed'
+import {useViewerAccountDid} from '#/features/actAsOtherAccount/ViewerAccount'
 
+/**
+ * A quote of the post at `uri`, as the account the content here is read as
+ * sees it (see `ViewerAccountProvider`), such as the account posting in the
+ * composer.
+ */
 export function LazyQuoteEmbed({
   uri,
-  accountDid,
   linkDisabled,
 }: {
   uri: string
-  /** The signed-in account whose view of the post to show. */
-  accountDid: DidString
   linkDisabled?: boolean
 }) {
-  const t = useTheme()
+  const accountDid = useViewerAccountDid()
   const {data} = useResolveLinkQuery(uri, {accountDid})
+  // The quote is moderated, so it waits for the settings.
+  const isModerationOptsSettled = useIsModerationOptsSettled()
 
   const view = useMemo(() => {
     if (!data || data.type !== 'record' || data.kind !== 'post') return
     return createEmbedViewRecordFromPost(data.view)
   }, [data])
 
-  return view ? (
+  return view && isModerationOptsSettled ? (
     <QuoteEmbed
       embed={{
         type: 'post',
@@ -34,15 +38,6 @@ export function LazyQuoteEmbed({
       linkDisabled={linkDisabled}
     />
   ) : (
-    <View
-      style={[
-        a.w_full,
-        a.rounded_md,
-        t.atoms.bg_contrast_25,
-        {
-          height: 68,
-        },
-      ]}
-    />
+    <ModerationPlaceholder />
   )
 }

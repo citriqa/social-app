@@ -11,10 +11,20 @@ import {Divider} from '#/components/Divider'
 import {Link} from '#/components/Link'
 import {Text} from '#/components/Typography'
 import {IS_NATIVE} from '#/env'
+import {useOtherViewerAccountDid} from '#/features/actAsOtherAccount/ViewerAccount'
 import {type app} from '#/lexicons'
 import {getAtCardProvider} from './providers'
 
 const ATTIE_ACCOUNT_DID = 'did:plc:v7lt2fu7igydcjszoexxrvl2'
+
+/**
+ * A profile as the account the card is shown to sees it: the current account,
+ * or the one set by `ViewerAccountProvider`, such as the account posting in
+ * the composer.
+ */
+function useViewerProfileQuery(did: string | undefined) {
+  return useProfileQuery({did, accountDid: useOtherViewerAccountDid()})
+}
 
 /** A whole-card link for AT-aware services, starting with Attie. */
 export function AtCard({
@@ -34,13 +44,12 @@ export function AtCard({
   const {t: l} = useLingui()
   const {gtPhone} = useBreakpoints()
   const haptics = useHaptics()
-  const {data: authorProfile, isError: authorLookupFailed} = useProfileQuery({
-    did: authorDid,
-  })
+  const {data: authorProfile, isError: authorLookupFailed} =
+    useViewerProfileQuery(authorDid)
   const showAttieAccount = !authorDid || (authorLookupFailed && !authorProfile)
-  const {data: attieProfile} = useProfileQuery({
-    did: showAttieAccount ? ATTIE_ACCOUNT_DID : undefined,
-  })
+  const {data: attieProfile} = useViewerProfileQuery(
+    showAttieAccount ? ATTIE_ACCOUNT_DID : undefined,
+  )
   const displayedProfile = showAttieAccount ? attieProfile : authorProfile
   const displayedName = showAttieAccount
     ? displayedProfile?.displayName || 'Attie'

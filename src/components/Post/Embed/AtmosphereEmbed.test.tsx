@@ -45,6 +45,7 @@ jest.mock('#/view/com/util/EventStopper', () => {
 })
 jest.mock('#/state/preferences/moderation-opts', () => ({
   useModerationOpts: () => mockOpts,
+  useModerationOptsOverride: () => undefined,
 }))
 jest.mock('#/components/moderation/ContentHider', () => {
   const {View} =

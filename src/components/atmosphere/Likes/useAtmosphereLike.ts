@@ -13,7 +13,7 @@ import {useHaptics} from '#/lib/haptics'
 import {useToggleMutationQueue} from '#/lib/hooks/useToggleMutationQueue'
 import {isNetworkError} from '#/lib/network-error'
 import {logger} from '#/logger'
-import {usePdsClient, useRequireAuth, useSession} from '#/state/session'
+import {usePdsClient, useRequireAuth} from '#/state/session'
 import {useAtmosphereFeedback} from '#/screens/Atmosphere/feedback'
 import {useLogContentAction} from '#/screens/Atmosphere/metrics/context'
 import {
@@ -21,6 +21,10 @@ import {
   useAtmosphereFirstActionWelcome,
 } from '#/components/atmosphere/Dialogs/AtmosphereFirstActionWelcomeDialog'
 import * as Toast from '#/components/Toast'
+import {
+  useOtherViewerAccountDid,
+  useViewerAccountDid,
+} from '#/features/actAsOtherAccount/ViewerAccount'
 import {type app, type com, site, social} from '#/lexicons'
 
 /**
@@ -131,14 +135,17 @@ function updateShadow(
   emitter.emit(key)
 }
 
-/** The viewer's like of a record and its count, with any optimistic change. */
+/**
+ * The viewer's like of a record and its count, with any optimistic change.
+ * The viewer is the account the view was read as (see `ViewerAccountProvider`),
+ * whose optimistic changes are the only ones that apply to it.
+ */
 function useLikeState(view: LikeableView, kind: AtmosphereLikeKind) {
-  const {currentAccount} = useSession()
+  const did = useViewerAccountDid()
   const {subjectCollection} = KINDS[kind]
   const subjectUri = view.associatedRefs?.find(
     ref => new AtUri(ref.uri).collection === subjectCollection,
   )?.uri
-  const did = currentAccount?.did
   const key = did && subjectUri ? `${did}:${subjectUri}` : undefined
 
   const shadow = useSyncExternalStore(
@@ -199,6 +206,11 @@ export function useAtmosphereLike(
   },
 ) {
   const {t: l} = useLingui()
+  /*
+   * Likes are written as the current account, so another account's view
+   * (such as a preview in the composer posting as it) cannot be liked from.
+   */
+  const otherViewerDid = useOtherViewerAccountDid()
   const pdsClient = usePdsClient()
   const haptics = useHaptics()
   const requireAuth = useRequireAuth()
@@ -230,7 +242,7 @@ export function useAtmosphereLike(
    * Signed-in views always carry `viewer` unless the appview failed to look
    * up the viewer's like, and liking then could create a duplicate.
    */
-  const canLike = !!subjectUri && (!did || !!view.viewer)
+  const canLike = !otherViewerDid && !!subjectUri && (!did || !!view.viewer)
 
   const toggle = () => {
     // Nothing to write, so no haptics, metrics or welcome either.

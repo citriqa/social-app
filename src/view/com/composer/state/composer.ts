@@ -1,9 +1,15 @@
 import {type ImagePickerAsset} from 'expo-image-picker'
 import {type UriString} from '@atproto/lex'
-import {type AtUriString, toDatetimeString} from '@atproto/syntax'
+import {
+  AtUri,
+  type AtUriString,
+  type DidString,
+  toDatetimeString,
+} from '@atproto/syntax'
 import {RichText} from '@bsky/sdk/richtext'
 import {nanoid} from 'nanoid/non-secure'
 
+import {type Loadable} from '#/lib/loadable'
 import {type VideoTelemetry} from '#/lib/media/video/telemetry'
 import {type SelfLabel} from '#/lib/moderation'
 import {insertMentionAt} from '#/lib/strings/mention-manip'
@@ -16,8 +22,10 @@ import {
 import {logger} from '#/logger'
 import {type ComposerImage, createInitialImages} from '#/state/gallery'
 import {createPostgateRecord} from '#/state/queries/postgate/util'
-import {threadgateRecordToAllowUISetting} from '#/state/queries/threadgate'
-import {type ThreadgateAllowUISetting} from '#/state/queries/threadgate'
+import {
+  type ThreadgateAllowUISetting,
+  threadgateRecordToAllowUISetting,
+} from '#/state/queries/threadgate'
 import {type ComposerOpts} from '#/state/shell/composer'
 import {
   type LinkFacetMatch,
@@ -115,17 +123,49 @@ export type ComposerState = {
   mutableNeedsFocusActive: boolean
   /** ID of the draft being edited, if any. Used to update existing draft on save. */
   draftId?: string
+  /** The account whose drafts hold {@link draftId}. */
+  draftAccountDid?: DidString
   /** Whether the composer has been modified since loading a draft. */
   isDirty: boolean
+  /** Where the thread's reply (threadgate) and quote (postgate) settings came from. */
+  interactionSettingsOrigin: {
+    threadgate: InteractionGateOrigin
+    postgate: InteractionGateOrigin
+  }
   /** Map of localId -> loaded media path/URL for the current draft. Used for re-saving without re-copying media. */
   loadedMediaMap?: Map<string, string>
   /** localRef paths of the draft as last loaded or saved. Used to delete orphaned media on save and the draft's media after publishing. */
   originalLocalRefs?: Set<string>
 }
 
+/**
+ * Where one of the thread's interaction gates came from. Until it is chosen,
+ * it follows the posting account's default.
+ */
+export type InteractionGateOrigin =
+  /** Shown while the defaults load; never published. */
+  | {type: 'placeholder'}
+  /** This account's default. */
+  | {type: 'default'; account: DidString}
+  /** Chosen by the user, or restored from a draft. */
+  | {type: 'chosen'}
+
+/** An account's default interaction settings, which may still be loading. */
+export type AccountInteractionSettings = {
+  account: DidString
+  settings: Loadable<app.bsky.actor.defs.PostInteractionSettingsPref>
+}
+
 export type ComposerAction =
   | {type: 'update_postgate'; postgate: app.bsky.feed.postgate.Main}
   | {type: 'update_threadgate'; threadgate: ThreadgateAllowUISetting[]}
+  | {
+      /**
+       * Saving the interaction settings dialog, which holds both the reply and
+       * the quote settings, chooses both, whether or not either was changed.
+       */
+      type: 'choose_interaction_settings'
+    }
   | {
       type: 'update_post'
       postId: string
@@ -145,6 +185,7 @@ export type ComposerAction =
   | {
       type: 'restore_from_draft'
       draftId: string
+      draftAccountDid: DidString
       posts: PostDraft[]
       threadgateAllow: app.bsky.draft.defs.Draft['threadgateAllow']
       postgateEmbeddingRules: app.bsky.draft.defs.Draft['postgateEmbeddingRules']
@@ -156,14 +197,41 @@ export type ComposerAction =
     }
   | {
       type: 'clear'
-      initInteractionSettings:
-        app.bsky.actor.defs.PostInteractionSettingsPref | undefined
+      initInteractionSettings: AccountInteractionSettings
+    }
+  | {
+      /** Applies an account's defaults to the gates that were not chosen. */
+      type: 'apply_default_interaction_settings'
+      account: DidString
+      settings: app.bsky.actor.defs.PostInteractionSettingsPref
+    }
+  | {
+      /**
+       * Drops lists `account` does not own from reply settings the user chose,
+       * for when the post is to be published as `account`. See
+       * {@link withoutOthersLists}.
+       */
+      type: 'drop_others_lists_from_chosen_threadgate'
+      account: DidString
     }
   | {
       type: 'mark_saved'
       draftId: string
+      draftAccountDid: DidString
       /** The localRef paths the saved draft now references. */
       localRefs: Set<string>
+      /**
+       * Set when the save moved the draft to another account's drafts, which
+       * gives it its own copies of the media.
+       */
+      moved?: {
+        /** The localRef path each image was saved under, by its source ID. */
+        imageLocalRefPaths: Map<string, string>
+        /** The path each copy is read from, by the path it was copied from. */
+        copiedPaths: Map<string, string>
+        /** The moved draft's media, as {@link ComposerState.loadedMediaMap}. */
+        loadedMedia: Map<string, string>
+      }
     }
 
 /**
@@ -201,6 +269,10 @@ export function composerReducer(
       return {
         ...state,
         isDirty: true,
+        interactionSettingsOrigin: {
+          ...state.interactionSettingsOrigin,
+          postgate: {type: 'chosen'},
+        },
         thread: {
           ...state.thread,
           postgate: action.postgate,
@@ -211,9 +283,27 @@ export function composerReducer(
       return {
         ...state,
         isDirty: true,
+        interactionSettingsOrigin: {
+          ...state.interactionSettingsOrigin,
+          threadgate: {type: 'chosen'},
+        },
         thread: {
           ...state.thread,
           threadgate: action.threadgate,
+        },
+      }
+    }
+    case 'choose_interaction_settings': {
+      const {threadgate, postgate} = state.interactionSettingsOrigin
+      if (threadgate.type === 'chosen' && postgate.type === 'chosen') {
+        return state
+      }
+      return {
+        ...state,
+        isDirty: true,
+        interactionSettingsOrigin: {
+          threadgate: {type: 'chosen'},
+          postgate: {type: 'chosen'},
         },
       }
     }
@@ -306,6 +396,7 @@ export function composerReducer(
     case 'restore_from_draft': {
       const {
         draftId,
+        draftAccountDid,
         posts,
         threadgateAllow,
         postgateEmbeddingRules,
@@ -317,7 +408,12 @@ export function composerReducer(
         activePostIndex: 0,
         mutableNeedsFocusActive: true,
         draftId,
+        draftAccountDid,
         isDirty: false,
+        interactionSettingsOrigin: {
+          threadgate: {type: 'chosen'},
+          postgate: {type: 'chosen'},
+        },
         loadedMediaMap: loadedMedia,
         originalLocalRefs,
         thread: {
@@ -326,12 +422,7 @@ export function composerReducer(
             post: '',
             embeddingRules: postgateEmbeddingRules,
           }),
-          threadgate: threadgateRecordToAllowUISetting({
-            $type: 'app.bsky.feed.threadgate',
-            post: '' as AtUriString,
-            createdAt: toDatetimeString(new Date()),
-            allow: threadgateAllow,
-          }),
+          threadgate: threadgateFromDraft(threadgateAllow),
         },
       }
     }
@@ -344,17 +435,143 @@ export function composerReducer(
         initInteractionSettings: action.initInteractionSettings,
       })
     }
-    case 'mark_saved': {
+    case 'apply_default_interaction_settings': {
+      const origin: InteractionGateOrigin = {
+        type: 'default',
+        account: action.account,
+      }
+      const defaults = createInteractionGates(action.settings)
+      const {threadgate, postgate} = state.interactionSettingsOrigin
+      if (threadgate.type === 'chosen' && postgate.type === 'chosen') {
+        return state
+      }
       return {
+        ...state,
+        interactionSettingsOrigin: {
+          threadgate: threadgate.type === 'chosen' ? threadgate : origin,
+          postgate: postgate.type === 'chosen' ? postgate : origin,
+        },
+        thread: {
+          ...state.thread,
+          threadgate:
+            threadgate.type === 'chosen'
+              ? state.thread.threadgate
+              : defaults.threadgate,
+          postgate:
+            postgate.type === 'chosen'
+              ? state.thread.postgate
+              : defaults.postgate,
+        },
+      }
+    }
+    case 'drop_others_lists_from_chosen_threadgate': {
+      if (state.interactionSettingsOrigin.threadgate.type !== 'chosen') {
+        return state
+      }
+      const {threadgate, removedListCount} = withoutOthersLists(
+        state.thread.threadgate,
+        action.account,
+      )
+      if (removedListCount === 0) {
+        return state
+      }
+      return {
+        ...state,
+        isDirty: true,
+        thread: {...state.thread, threadgate},
+      }
+    }
+    case 'mark_saved': {
+      const saved = {
         ...state,
         isDirty: false,
         draftId: action.draftId,
+        draftAccountDid: action.draftAccountDid,
         /*
          * The saved draft now owns exactly these media files. Recording them
          * lets the next save delete copies it no longer references, and lets
          * publishing delete the draft along with its media.
          */
         originalLocalRefs: action.localRefs,
+      }
+      const {moved} = action
+      if (!moved) {
+        return saved
+      }
+      /*
+       * From here on the composer edits the moved draft, whose media are
+       * copies held under other paths than the draft it was moved from, which
+       * may remain if removing it failed. Saving again or publishing must
+       * reuse or delete the copies, never the files of that other draft.
+       * Media read from that draft's files are read from their copies
+       * instead, as those files are deleted once it is removed.
+       */
+      const draftFilePaths = new Set(state.loadedMediaMap?.values())
+      const withMovedPath = (image: ComposerImage): ComposerImage => {
+        const localRefPath = moved.imageLocalRefPaths.get(image.source.id)
+        if (!localRefPath) {
+          return image
+        }
+        const copyPath = moved.copiedPaths.get(
+          image.transformed?.path || image.source.path,
+        )
+        if (!copyPath || !draftFilePaths.has(image.source.path)) {
+          return {...image, localRefPath}
+        }
+        // The copy holds the image as edited, as loading the draft would.
+        return {
+          alt: image.alt,
+          localRefPath,
+          source: {
+            ...(image.transformed ?? image.source),
+            id: image.source.id,
+            path: copyPath,
+          },
+        }
+      }
+      const withMovedVideoPath = (video: VideoState): VideoState => {
+        const uri = video.video?.uri
+        const copyPath = uri && moved.copiedPaths.get(uri)
+        if (!video.video || !copyPath || !draftFilePaths.has(video.video.uri)) {
+          return video
+        }
+        return {
+          ...video,
+          asset:
+            video.asset?.uri === uri
+              ? {...video.asset, uri: copyPath}
+              : video.asset,
+          video: {...video.video, uri: copyPath},
+        } as VideoState
+      }
+      return {
+        ...saved,
+        loadedMediaMap: moved.loadedMedia,
+        thread: {
+          ...state.thread,
+          posts: state.thread.posts.map(post => {
+            const media = post.embed.media
+            if (media?.type === 'video') {
+              return {
+                ...post,
+                embed: {
+                  ...post.embed,
+                  media: {...media, video: withMovedVideoPath(media.video)},
+                },
+              }
+            }
+            if (media?.type !== 'images' && media?.type !== 'gallery') {
+              return post
+            }
+            return {
+              ...post,
+              embed: {
+                ...post.embed,
+                media: {...media, images: media.images.map(withMovedPath)},
+              },
+            }
+          }),
+        },
       }
     }
   }
@@ -640,8 +857,8 @@ export function createComposerState({
   initMention: string | undefined
   initImageUris: ComposerOpts['imageUris']
   initQuoteUri: string | undefined
-  initInteractionSettings:
-    app.bsky.actor.defs.PostInteractionSettingsPref | undefined
+  /** The posting account's defaults, which may still be loading. */
+  initInteractionSettings: AccountInteractionSettings
 }): ComposerState {
   let media: ImagesMedia | GalleryMedia | undefined
   if (initImageUris?.length) {
@@ -734,10 +951,16 @@ export function createComposerState({
     initRichText.detectFacetsWithoutResolution()
   }
 
+  const {account, settings} = initInteractionSettings
+  const initOrigin: InteractionGateOrigin =
+    settings.status === 'ready'
+      ? {type: 'default', account}
+      : {type: 'placeholder'}
   return {
     activePostIndex: 0,
     mutableNeedsFocusActive: false,
     isDirty: false,
+    interactionSettingsOrigin: {threadgate: initOrigin, postgate: initOrigin},
     thread: {
       posts: [
         {
@@ -752,17 +975,125 @@ export function createComposerState({
           },
         },
       ],
-      postgate: createPostgateRecord({
-        post: '',
-        embeddingRules: initInteractionSettings?.postgateEmbeddingRules || [],
-      }),
-      threadgate: threadgateRecordToAllowUISetting({
-        $type: 'app.bsky.feed.threadgate',
-        post: '' as AtUriString,
-        createdAt: toDatetimeString(new Date()),
-        allow: initInteractionSettings?.threadgateAllowRules,
-      }),
+      ...createInteractionGates(
+        settings.status === 'ready' ? settings.value : PLACEHOLDER_SETTINGS,
+      ),
     },
+  }
+}
+
+/**
+ * The thread with `account`'s defaults for every reply or quote gate that was
+ * neither chosen nor already follows them. Without the defaults (they could
+ * not be read) such gates get no rules, rather than a placeholder or another
+ * account's defaults.
+ */
+export function withDefaultGates(
+  state: Pick<ComposerState, 'interactionSettingsOrigin'>,
+  thread: ThreadDraft,
+  account: DidString,
+  settings: app.bsky.actor.defs.PostInteractionSettingsPref | undefined,
+): ThreadDraft {
+  const {threadgate, postgate} = state.interactionSettingsOrigin
+  if (
+    followsChoiceOrDefaults(threadgate, account) &&
+    followsChoiceOrDefaults(postgate, account)
+  ) {
+    return thread
+  }
+  const defaults = createInteractionGates(settings ?? PLACEHOLDER_SETTINGS)
+  return {
+    ...thread,
+    threadgate: followsChoiceOrDefaults(threadgate, account)
+      ? thread.threadgate
+      : defaults.threadgate,
+    postgate: followsChoiceOrDefaults(postgate, account)
+      ? thread.postgate
+      : defaults.postgate,
+  }
+}
+
+/** Whether a gate was chosen, or already follows `account`'s defaults. */
+export function followsChoiceOrDefaults(
+  origin: InteractionGateOrigin,
+  account: DidString,
+) {
+  return (
+    origin.type === 'chosen' ||
+    (origin.type === 'default' && origin.account === account)
+  )
+}
+
+/**
+ * Shown until the posting account's defaults load, with a `placeholder`
+ * origin: the defaults replace them when they arrive, and are awaited before
+ * publishing or saving.
+ */
+const PLACEHOLDER_SETTINGS: app.bsky.actor.defs.PostInteractionSettingsPref = {}
+
+/** The thread's reply and quote gates for an account's default settings. */
+export function createInteractionGates(
+  settings: app.bsky.actor.defs.PostInteractionSettingsPref,
+): Pick<ThreadDraft, 'postgate' | 'threadgate'> {
+  return {
+    postgate: createPostgateRecord({
+      post: '',
+      embeddingRules: settings.postgateEmbeddingRules || [],
+    }),
+    threadgate: threadgateFromDraft(settings.threadgateAllowRules),
+  }
+}
+
+/**
+ * Reply settings as the composer holds them, from a draft's allow rules or an
+ * account's default ones.
+ */
+export function threadgateFromDraft(
+  threadgateAllow: app.bsky.draft.defs.Draft['threadgateAllow'],
+): ThreadgateAllowUISetting[] {
+  return threadgateRecordToAllowUISetting({
+    $type: 'app.bsky.feed.threadgate',
+    post: '' as AtUriString,
+    createdAt: toDatetimeString(new Date()),
+    allow: threadgateAllow,
+  })
+}
+
+/**
+ * Whether the list at `listUri` belongs to `account`. A list's URI names the
+ * repo that holds it, which is its owner's.
+ */
+export function isListOwnedBy(listUri: string, account: DidString) {
+  try {
+    return new AtUri(listUri).host === account
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Reply settings without the lists `account` does not own. A list rule names
+ * the list in the published threadgate, so another account's list would tie
+ * that account to the one posting. Lists owned by an account are all that its
+ * settings dialog offers.
+ *
+ * When only such lists allowed replies, nobody can reply: dropping a rule
+ * never lets more people reply than chosen.
+ */
+export function withoutOthersLists(
+  threadgate: ThreadgateAllowUISetting[],
+  account: DidString,
+): {threadgate: ThreadgateAllowUISetting[]; removedListCount: number} {
+  const kept = threadgate.filter(
+    rule => rule.type !== 'list' || isListOwnedBy(rule.list, account),
+  )
+  const removedListCount = threadgate.length - kept.length
+  if (removedListCount === 0) {
+    return {threadgate, removedListCount}
+  }
+  return {
+    threadgate: kept.length ? kept : [{type: 'nobody'}],
+    removedListCount,
   }
 }
 

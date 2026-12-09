@@ -34,15 +34,17 @@ export function useMyLabelersQuery({
   }
   const labelers = useLabelersDetailedInfoQuery({dids, accountDid})
   const isLoading = prefs.isLoading || labelers.isLoading
+  const isFetching = prefs.isFetching || labelers.isFetching
   const error = prefs.error || labelers.error
   return useMemo(() => {
     return {
       isLoading,
+      isFetching,
       error,
       data: labelers.data,
       refetch: labelers.refetch,
     }
-  }, [labelers, isLoading, error])
+  }, [labelers, isLoading, isFetching, error])
 }
 
 /**

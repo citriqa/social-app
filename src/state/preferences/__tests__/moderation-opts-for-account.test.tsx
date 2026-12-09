@@ -2,7 +2,7 @@ import {type PropsWithChildren} from 'react'
 import {Client} from '@atproto/lex'
 import {type ModerationPrefs} from '@bsky/sdk/moderation'
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query'
-import {renderHook, waitFor} from '@testing-library/react-native'
+import {act, renderHook, waitFor} from '@testing-library/react-native'
 
 import {useLabelersDetailedInfoQuery} from '#/state/queries/labeler'
 import {usePreferencesQuery} from '#/state/queries/preferences'
@@ -76,7 +76,20 @@ function labeler(did: string) {
   }
 }
 
-function setup({access = AgeAssuranceAccess.Full, labelersLoaded = true} = {}) {
+function setup({
+  access = AgeAssuranceAccess.Full,
+  labelersLoaded = true,
+  labelersFailed,
+}: {
+  access?: AgeAssuranceAccess
+  labelersLoaded?: boolean
+  /** Fails reading the labelers, with `refetch` as their retry. */
+  labelersFailed?: {
+    error: Error
+    isFetching: boolean
+    refetch?: () => Promise<unknown>
+  }
+} = {}) {
   Client.appLabelers = [APP_LABELER] as typeof Client.appLabelers
   jest
     .mocked(usePreferencesQuery)
@@ -88,11 +101,13 @@ function setup({access = AgeAssuranceAccess.Full, labelersLoaded = true} = {}) {
     )
   jest.mocked(useLabelersDetailedInfoQuery).mockImplementation(
     ({dids}) =>
-      ({
-        data: labelersLoaded ? dids.map(labeler) : undefined,
-        isLoading: !labelersLoaded,
-        error: null,
-      }) as never,
+      (labelersFailed
+        ? {data: undefined, isLoading: false, ...labelersFailed}
+        : {
+            data: labelersLoaded ? dids.map(labeler) : undefined,
+            isLoading: !labelersLoaded,
+            error: null,
+          }) as never,
   )
   jest.mocked(fetchAgeAssuranceForAccount).mockResolvedValue({
     state: {access},
@@ -123,6 +138,10 @@ describe('useModerationOptsForAccount', () => {
       APP_LABELER,
       BOB_LABELER,
     ])
+    // So that its labelers are named, not the current account's.
+    expect(
+      result.current.labelers?.map(labeler => labeler.creator.did),
+    ).toEqual([APP_LABELER, BOB_LABELER])
   })
 
   it('restricts the prefs by that account’s age assurance', async () => {
@@ -133,6 +152,91 @@ describe('useModerationOptsForAccount', () => {
     expect(result.current.value.prefs.adultContentEnabled).toBe(false)
     expect(result.current.value.prefs.labels).toEqual(
       DEFAULT_LOGGED_OUT_LABEL_PREFERENCES,
+    )
+  })
+
+  it('fails while its age assurance cannot be read, and retries it', async () => {
+    jest
+      .mocked(fetchAgeAssuranceForAccount)
+      .mockRejectedValueOnce(new Error('offline'))
+    const {result} = setup()
+
+    await waitFor(() => expect(result.current.status).toBe('error'))
+    if (result.current.status !== 'error') return
+    const {retry} = result.current
+    act(() => retry())
+
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    expect(fetchAgeAssuranceForAccount).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports a failed read as loading while it is retried', async () => {
+    let finishRetry!: () => void
+    jest
+      .mocked(fetchAgeAssuranceForAccount)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finishRetry = () =>
+              resolve({
+                state: {access: AgeAssuranceAccess.Full},
+                flags: {adultContentDisabled: false},
+              } as never)
+          }),
+      )
+    const {result} = setup()
+    await waitFor(() => expect(result.current.status).toBe('error'))
+    if (result.current.status !== 'error') return
+    const {retry} = result.current
+
+    act(() => retry())
+
+    await waitFor(() =>
+      expect(fetchAgeAssuranceForAccount).toHaveBeenCalledTimes(2),
+    )
+    await waitFor(() => expect(result.current.status).toBe('loading'))
+    act(() => finishRetry())
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+  })
+
+  it('reports a read whose failure is being refetched as loading', async () => {
+    const {result} = setup({
+      labelersFailed: {error: new Error('labelers offline'), isFetching: true},
+    })
+
+    await waitFor(() => expect(fetchAgeAssuranceForAccount).toHaveBeenCalled())
+    expect(result.current.status).toBe('loading')
+  })
+
+  it('retries every read that failed', async () => {
+    const ageAssuranceError = new Error('age assurance offline')
+    jest
+      .mocked(fetchAgeAssuranceForAccount)
+      .mockRejectedValueOnce(ageAssuranceError)
+    const refetchLabelers = jest.fn(() => Promise.resolve())
+    const {result} = setup({
+      labelersFailed: {
+        error: new Error('labelers offline'),
+        isFetching: false,
+        refetch: refetchLabelers,
+      },
+    })
+    // Both reads have failed once the age assurance error is the one shown.
+    await waitFor(() => {
+      expect(result.current.status).toBe('error')
+      if (result.current.status === 'error') {
+        expect(result.current.error).toBe(ageAssuranceError)
+      }
+    })
+    if (result.current.status !== 'error') return
+    const {retry} = result.current
+
+    act(() => retry())
+
+    expect(refetchLabelers).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(fetchAgeAssuranceForAccount).toHaveBeenCalledTimes(2),
     )
   })
 

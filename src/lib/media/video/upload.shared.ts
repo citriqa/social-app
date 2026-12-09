@@ -1,10 +1,11 @@
 import {type Client} from '@atproto/lex'
 import {type NsidString} from '@atproto/syntax'
-import {type I18n} from '@lingui/core'
-import {msg} from '@lingui/core/macro'
 
 import {VIDEO_SERVICE_DID} from '#/lib/constants'
-import {UploadLimitError} from '#/lib/media/video/errors'
+import {
+  UPLOAD_LIMIT_REACHED_MESSAGE,
+  UploadLimitError,
+} from '#/lib/media/video/errors'
 import {getServiceAuthAudFromUrl} from '#/lib/strings/url-helpers'
 import {app, com} from '#/lexicons'
 import {createVideoServiceClient} from './util'
@@ -84,7 +85,7 @@ function toIntegerExp(exp: number) {
   return Math.floor(exp)
 }
 
-export async function getVideoUploadLimits(client: Client, i18n: I18n) {
+export async function getVideoUploadLimits(client: Client) {
   const token = await getServiceAuthToken({
     client,
     lxm: 'app.bsky.video.getUploadLimits',
@@ -102,14 +103,6 @@ export async function getVideoUploadLimits(client: Client, i18n: I18n) {
     })
 
   if (!limits.canUpload) {
-    if (limits.message) {
-      throw new UploadLimitError(limits.message)
-    } else {
-      throw new UploadLimitError(
-        i18n._(
-          msg`You have temporarily reached the limit for video uploads. Please try again later.`,
-        ),
-      )
-    }
+    throw new UploadLimitError(limits.message || UPLOAD_LIMIT_REACHED_MESSAGE)
   }
 }

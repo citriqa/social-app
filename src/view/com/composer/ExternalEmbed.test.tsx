@@ -10,6 +10,8 @@ let mockAtProvider = false
 let mockAtmosphereEnabled = false
 const mockAtmosphereEmbed = jest.fn((_props: Record<string, unknown>) => null)
 let mockOpts: ModerationOpts | undefined
+let mockOverride:
+  {status: 'loading'} | {status: 'ready'; value: ModerationOpts} | undefined
 
 jest.mock('#/state/queries/resolve-link', () => ({
   useResolveLinkQuery: () => ({data: mockData, error: undefined}),
@@ -24,8 +26,19 @@ jest.mock('#/analytics', () => ({
   }),
 }))
 jest.mock('#/state/preferences/moderation-opts', () => ({
-  useModerationOpts: () => mockOpts,
+  useModerationOpts: () =>
+    mockOverride
+      ? mockOverride.status === 'ready'
+        ? mockOverride.value
+        : undefined
+      : mockOpts,
+  useModerationOptsOverride: () => mockOverride,
+  useIsModerationOptsSettled: () =>
+    mockOverride ? mockOverride.status !== 'loading' : !!mockOpts,
 }))
+// Only the gate's placeholder is rendered here.
+jest.mock('#/components/Admonition', () => ({}))
+jest.mock('#/components/Button', () => ({}))
 jest.mock('#/alf', () => ({
   atoms: {},
   useTheme: () => ({atoms: {}, palette: {}}),
@@ -62,7 +75,12 @@ jest.mock('#/lib/strings/errors', () => ({}))
 jest.mock('#/view/com/composer/ExternalEmbedRemoveBtn', () => ({
   ExternalEmbedRemoveBtn: () => null,
 }))
-jest.mock('#/components/Loader', () => ({}))
+jest.mock('#/components/Loader', () => {
+  const {View} =
+    jest.requireActual<typeof import('react-native')>('react-native')
+  const {createElement} = jest.requireActual<typeof import('react')>('react')
+  return {Loader: () => createElement(View, {testID: 'loader'})}
+})
 jest.mock('#/components/Post/Embed/AtmosphereEmbed', () => ({
   AtmosphereEmbed: (props: Record<string, unknown>) =>
     mockAtmosphereEmbed(props),
@@ -146,6 +164,7 @@ beforeEach(() => {
   mockAtmosphereEnabled = false
   mockAtmosphereEmbed.mockClear()
   mockOpts = opts
+  mockOverride = undefined
 })
 
 it.each([
@@ -185,6 +204,59 @@ it('does not hide an unlabeled card preview', () => {
   const hider = screen.getByTestId('contentHider')
   expect((hider.props.modui as ModerationUI).blur).toBe(false)
   expect(screen.getByTestId('standardSiteEmbed')).toBeTruthy()
+})
+
+/*
+ * Posting as another account, the composer's moderation settings are that
+ * account's, under an override that may still be loading.
+ */
+it('holds a card preview back until the posting account’s settings load', () => {
+  mockOverride = {status: 'loading'}
+  mockData = resolved({associatedRefs: [ref], labels: [label]})
+  render(
+    <ExternalEmbedLink
+      accountDid={ACCOUNT_DID}
+      uri={uri}
+      hasQuote={false}
+      onRemove={() => {}}
+    />,
+  )
+
+  expect(screen.getByTestId('loader')).toBeTruthy()
+  expect(screen.queryByTestId('standardSiteEmbed')).toBeNull()
+})
+
+it('holds a card preview back until your own settings load', () => {
+  mockOpts = undefined
+  mockData = resolved({associatedRefs: [ref], labels: [label]})
+  render(
+    <ExternalEmbedLink
+      accountDid={ACCOUNT_DID}
+      uri={uri}
+      hasQuote={false}
+      onRemove={() => {}}
+    />,
+  )
+
+  expect(screen.getByTestId('loader')).toBeTruthy()
+  expect(screen.queryByTestId('standardSiteEmbed')).toBeNull()
+})
+
+it('moderates a card preview with the posting account’s settings', () => {
+  mockOpts = {...opts, prefs: {...opts.prefs, labels: {porn: 'ignore'}}}
+  mockOverride = {status: 'ready', value: opts}
+  mockData = resolved({associatedRefs: [ref], labels: [label]})
+  render(
+    <ExternalEmbedLink
+      accountDid={ACCOUNT_DID}
+      uri={uri}
+      hasQuote={false}
+      onRemove={() => {}}
+    />,
+  )
+
+  const hider = screen.getByTestId('contentHider')
+  expect((hider.props.modui as ModerationUI).blur).toBe(true)
 })
 
 it('keeps a hidden card preview’s controls pressable', () => {
