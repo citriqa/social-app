@@ -23,6 +23,7 @@ import {getPublicAppviewClient} from './clients'
 import {createSessionBundleAndCreateAccount} from './create-account'
 import {reportSessionFailure} from './diagnostics'
 import {pickExpiryRescueCandidate} from './expiry-rescue'
+import {mergeAccountsForWrite} from './merge-accounts'
 import {type Action, getInitialState, reducer, type State} from './reducer'
 import {applyRotations, RefreshesInFlight} from './refreshes-in-flight'
 import {
@@ -165,9 +166,27 @@ class SessionStore {
     if (nextState.needsPersist) {
       nextState.needsPersist = false
       const currentDid = incoming.did ?? this.adoptingDid
+      const stored = persisted.readLatest('session')
+      const accounts = mergeAccountsForWrite({
+        prev: prevState.accounts,
+        next: nextState.accounts,
+        stored: stored.accounts,
+        signedOutEveryAccount: action.type === 'logged-out-every-account',
+      })
+      const signedIn = (did: string | undefined) =>
+        did
+          ? accounts.find(a => a.did === did && hasSessionTokens(a))
+          : undefined
+      /*
+       * If storage no longer has this tab's current account signed in, or
+       * this tab has none, keep the stored current account rather than
+       * telling every tab to log out. Only signing that account out here
+       * leaves no current account.
+       */
       const persistedData = {
-        accounts: nextState.accounts,
-        currentAccount: nextState.accounts.find(a => a.did === currentDid),
+        accounts,
+        currentAccount:
+          signedIn(currentDid) ?? signedIn(stored.currentAccount?.did),
       }
       addSessionDebugLog({
         type: 'persisted:broadcast',

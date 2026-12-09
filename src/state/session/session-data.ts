@@ -91,3 +91,8 @@ export function isSessionExpired(account: SessionAccount) {
 export function hasSessionTokens(account: SessionAccount) {
   return !!account.refreshJwt
 }
+
+/** The account signed out: the same entry without its tokens. */
+export function withoutSessionTokens(account: SessionAccount): SessionAccount {
+  return {...account, accessJwt: undefined, refreshJwt: undefined}
+}

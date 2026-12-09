@@ -729,6 +729,127 @@ describe('refresh in flight on a replaced bundle', () => {
   })
 })
 
+/*
+ * Every tab persists its whole accounts list. A tab that has not yet seen
+ * another tab's write must not bring back what that write removed.
+ */
+describe('writes from a tab that has not synced yet', () => {
+  const carol = makeNamedAccount('carol')
+
+  it('does not bring back an account another tab removed', async () => {
+    const account = makeAccount()
+    const bundle = makeBundle(account)
+    const {onSessionChange} = await renderLoggedIn(account, bundle)
+
+    /* another tab removed this account and is signed in as Carol */
+    mockPersisted.latest = {accounts: [carol], currentAccount: carol}
+    act(() => {
+      onSessionChange(
+        bundle as unknown as SessionBundle,
+        DID,
+        'update',
+        refreshedData('refresh-jwt-2'),
+      )
+    })
+
+    const written = mockPersistedWrites[mockPersistedWrites.length - 1]
+    expect(written.accounts.map(a => a.did)).toEqual([carol.did])
+    expect(written.currentAccount?.did).toBe(carol.did)
+  })
+
+  it('does not restore tokens another tab signed out', async () => {
+    const account = makeAccount()
+    const bundle = makeBundle(account)
+    const {onSessionChange} = await renderLoggedIn(account, bundle)
+
+    /* another tab signed every account out */
+    const signedOut = makeAccount({accessJwt: undefined, refreshJwt: undefined})
+    mockPersisted.latest = {accounts: [signedOut], currentAccount: undefined}
+    act(() => {
+      onSessionChange(
+        bundle as unknown as SessionBundle,
+        DID,
+        'update',
+        refreshedData('refresh-jwt-2'),
+      )
+    })
+
+    const written = mockPersistedWrites[mockPersistedWrites.length - 1]
+    expect(written.accounts.length).toBe(1)
+    expect(written.accounts[0].refreshJwt).toBe(undefined)
+    expect(written.accounts[0].accessJwt).toBe(undefined)
+    expect(written.currentAccount).toBe(undefined)
+  })
+
+  it('does not write back its stale copy of an account it did not change', async () => {
+    const account = makeAccount()
+    const bundle = makeBundle(account)
+    const {onSessionChange} = await renderLoggedIn(account, bundle)
+    act(() => {
+      emitSynced(mockPersisted, mockPersistedListeners, {
+        accounts: [account, carol],
+        currentAccount: account,
+      })
+    })
+
+    /* another tab signed Carol out; this tab has not heard yet */
+    const carolSignedOut = {
+      ...carol,
+      accessJwt: undefined,
+      refreshJwt: undefined,
+    }
+    mockPersisted.latest = {
+      accounts: [account, carolSignedOut],
+      currentAccount: account,
+    }
+    act(() => {
+      onSessionChange(
+        bundle as unknown as SessionBundle,
+        DID,
+        'update',
+        refreshedData('refresh-jwt-2'),
+      )
+    })
+
+    const written = mockPersistedWrites[mockPersistedWrites.length - 1]
+    expect(written.accounts.find(a => a.did === DID)?.refreshJwt).toBe(
+      'refresh-jwt-2',
+    )
+    expect(written.accounts.find(a => a.did === carol.did)?.refreshJwt).toBe(
+      undefined,
+    )
+    expect(written.currentAccount?.did).toBe(DID)
+  })
+
+  it('still writes a sign-in made in this tab', async () => {
+    const account = makeAccount()
+    /* storage does not know this account yet */
+    mockPersisted.latest = {accounts: [carol], currentAccount: carol}
+    await renderLoggedIn(account, makeBundle(account))
+
+    const written = mockPersistedWrites[mockPersistedWrites.length - 1]
+    expect(written.accounts.map(a => a.did)).toEqual([DID, carol.did])
+    expect(written.currentAccount?.did).toBe(DID)
+  })
+
+  it('keeps the current account another tab signed in to when this tab has none', () => {
+    const alice = makeAccount({accessJwt: undefined, refreshJwt: undefined})
+    const {api} = renderLoggedOut([alice, carol])
+
+    // Another tab signed in as Bob; its write has not reached this tab yet.
+    const bob = makeNamedAccount('bob')
+    mockPersisted.latest = {accounts: [bob, alice, carol], currentAccount: bob}
+
+    act(() => {
+      api().removeAccount(alice)
+    })
+
+    const written = mockPersistedWrites[mockPersistedWrites.length - 1]
+    expect(written.accounts.map(a => a.did)).toEqual([carol.did, bob.did])
+    expect(written.currentAccount?.did).toBe(bob.did)
+  })
+})
+
 describe('refresh answered with another account', () => {
   it('logs out and reports it', async () => {
     const account = makeAccount()
