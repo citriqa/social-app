@@ -27,6 +27,8 @@ export type Action =
       bundle: OpaqueSessionBundle
       accountDid: string
       refreshedAccount: SessionAccount | undefined
+      /** The refresh token a refresh consumed, for 'update' events. */
+      previousRefreshJwt?: string
       sessionEvent: AtpSessionEvent
     }
   | {
@@ -68,6 +70,30 @@ function createPublicBundleState(): BundleState {
   }
 }
 
+/**
+ * Whether the refresh of a session that is no longer the account's live one
+ * may be stored: one that was already in flight when its session was replaced,
+ * or that a dropped resume made. It rotated the tokens on the server all the
+ * same, which spent the stored refresh token, so its result is kept, but only
+ * if it is for the same account and only while the stored entry still holds
+ * the token that refresh consumed: an account signed out, removed or moved to
+ * a newer generation meanwhile is left alone.
+ */
+function keepsInFlightRefresh(
+  existingAccount: SessionAccount | undefined,
+  accountDid: string,
+  refreshedAccount: SessionAccount | undefined,
+  /** The refresh token the refresh consumed. */
+  consumedRefreshJwt: string | undefined,
+): refreshedAccount is SessionAccount {
+  return (
+    !!existingAccount &&
+    !!consumedRefreshJwt &&
+    refreshedAccount?.did === accountDid &&
+    existingAccount.refreshJwt === consumedRefreshJwt
+  )
+}
+
 export function getInitialState(persistedAccounts: SessionAccount[]): State {
   return {
     accounts: persistedAccounts,
@@ -93,8 +119,26 @@ let reducer = (state: State, action: Action): State => {
       if (bundle !== state.currentBundleState.bundle) {
         /*
          * Stale bundles must neither log out the current account nor restore
-         * tokens after logout or an account switch.
+         * tokens after logout or an account switch. Only a refresh that was
+         * already in flight is kept, see `keepsInFlightRefresh`.
          */
+        if (
+          sessionEvent === 'update' &&
+          keepsInFlightRefresh(
+            state.accounts.find(a => a.did === accountDid),
+            accountDid,
+            refreshedAccount,
+            action.previousRefreshJwt,
+          )
+        ) {
+          return {
+            ...state,
+            accounts: state.accounts.map(a =>
+              a.did === accountDid ? refreshedAccount : a,
+            ),
+            needsPersist: true,
+          }
+        }
         return state
       }
       if (sessionEvent === 'network-error') {

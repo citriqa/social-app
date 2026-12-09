@@ -64,24 +64,53 @@ export type SessionBundle = {
 }
 
 /**
+ * What other sessions of an account need to know about one session's token
+ * refreshes, so that they never refresh a token it is still spending. See
+ * {@link makeSessionHooks}.
+ */
+export type RefreshActivity = {
+  /** The last rotation the session made, if any. */
+  lastRotation: () => Rotation | undefined
+  /**
+   * Resolves once no refresh the session sent is still unanswered, with the
+   * last rotation it made.
+   */
+  settled: () => Promise<Rotation | undefined>
+  /**
+   * Whether the session can never refresh again and has no refresh in flight:
+   * it was disposed or its server session ended, and every refresh it sent has
+   * been answered.
+   */
+  isFinished: () => boolean
+}
+
+/**
  * `PasswordSession` exposes no local (logout-free) destroy, so disposal is
  * implemented by disabling its injected fetch and hooks. Keep that lifecycle
  * state private and tied to bundle identity.
  */
-const bundleKillSwitches = new WeakMap<SessionBundle, () => void>()
+type BundleLifecycle = RefreshActivity & {
+  kill: () => void
+  retire: () => void
+}
+
+const bundleLifecycles = new WeakMap<SessionBundle, BundleLifecycle>()
 
 /**
- * Register the lifecycle closure used by {@link disposeBundle}.
+ * Register the lifecycle closures used by {@link disposeBundle},
+ * {@link retireBundle} and {@link bundleRefreshActivity}: the hooks returned
+ * by {@link makeSessionHooks}, kept as they are so that the bundle's
+ * {@link RefreshActivity} is the same object as its hooks'.
  *
  * Killing the hooks is the whole of disposal now: the clients hold no state of
  * their own, and every request they make goes through the session's injected
  * fetch, which the kill switch disables.
  */
-export function registerBundleKillSwitch(
+export function registerBundleLifecycle(
   bundle: SessionBundle,
-  kill: () => void,
+  lifecycle: BundleLifecycle,
 ) {
-  bundleKillSwitches.set(bundle, kill)
+  bundleLifecycles.set(bundle, lifecycle)
 }
 
 /**
@@ -129,10 +158,45 @@ export type OnSessionChange = (
   sessionData?: SessionData,
 ) => void
 
+/** Whether a request is a token refresh, which consumes the refresh token. */
+function isRefreshRequest(input: string | URL | Request) {
+  const url =
+    typeof input === 'string' ? input : 'url' in input ? input.url : input.href
+  return url.split('?')[0].endsWith('/xrpc/com.atproto.server.refreshSession')
+}
+
+/** The refresh token a refresh request presents, and so consumes. */
+function presentedRefreshJwt(
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+) {
+  const headers = new Headers(
+    init?.headers ?? (input instanceof Request ? input.headers : undefined),
+  )
+  return headers.get('authorization')?.replace(/^Bearer /, '') || undefined
+}
+
+/** A refresh a session completed: the token it consumed, and its result. */
+export type Rotation = {
+  consumedRefreshJwt: string
+  sessionData: SessionData
+}
+
 /**
- * Hooks stay inert during initial session preparation. `kill()` disarms them
- * and disables the injected fetch so a disposed session cannot refresh or
- * dispatch.
+ * Hooks stay inert during initial session preparation. `kill()` disables the
+ * injected fetch so a disposed session cannot start a refresh, and drops every
+ * later event except the result of a refresh that was already in flight.
+ * `retire()` refuses only refresh requests and drops the same events, so a
+ * session whose tokens now belong to another session can finish requests made
+ * with its access token, but can never again rotate its tokens; a refresh it
+ * already sent is reported like a disposed session's.
+ *
+ * `settled()` resolves once no refresh the session sent is still unanswered,
+ * with the last rotation it made (see `lastRotation()`), so the tokens it may
+ * have rotated to can be found after it was disposed. `isFinished()` tells
+ * when that can no longer change: the session was killed or its server
+ * session ended, and nothing it sent is unanswered. Together they are the
+ * session's {@link RefreshActivity}.
  */
 export function makeSessionHooks({
   onSessionChange,
@@ -147,8 +211,39 @@ export function makeSessionHooks({
 }) {
   let armed = false
   let killed = false
+  let retired = false
+  /** The server ended the session, so it can never refresh again. */
+  let deleted = false
+  /*
+   * PasswordSession sends one refresh at a time, and answers each through
+   * exactly one of the hooks below.
+   */
+  let refreshInFlight: {consumedRefreshJwt: string | undefined} | undefined
+  let lastRotation: Rotation | undefined
+  let settledWaiters: (() => void)[] = []
+  const endRefresh = (sessionData?: SessionData) => {
+    if (!refreshInFlight) {
+      return
+    }
+    const {consumedRefreshJwt} = refreshInFlight
+    refreshInFlight = undefined
+    if (sessionData && consumedRefreshJwt) {
+      lastRotation = {consumedRefreshJwt, sessionData}
+    }
+    const waiters = settledWaiters
+    settledWaiters = []
+    for (const resolve of waiters) {
+      resolve()
+    }
+  }
   const dispatch = (event: AtpSessionEvent, sessionData?: SessionData) => {
-    if (!armed) {
+    /*
+     * A refresh that was in flight when the session was killed or retired has
+     * rotated the tokens on the server all the same, which spends the stored
+     * refresh token. Its 'update' still goes out so the rotated tokens can be
+     * kept.
+     */
+    if (!armed || ((killed || retired) && event !== 'update')) {
       return
     }
     /*
@@ -177,6 +272,17 @@ export function makeSessionHooks({
       if (killed) {
         throw new Error('session disposed')
       }
+      if (isRefreshRequest(input)) {
+        if (retired) {
+          /*
+           * Fails the refresh as a transient error: the session keeps its
+           * tokens, and the request that wanted the refresh gets its original
+           * response.
+           */
+          throw new Error('session retired')
+        }
+        refreshInFlight = {consumedRefreshJwt: presentedRefreshJwt(input, init)}
+      }
       return diagnostics.fetch(input, init)
     },
     onUpdated(data) {
@@ -197,17 +303,21 @@ export function makeSessionHooks({
         }
       }
       dispatch('update', data)
+      endRefresh(data)
     },
     onDeleted(data) {
+      deleted = true
       if (!armed && !killed) {
         reportSessionFailure(diagnostics, {
           phase: 'initialization',
         })
       }
       dispatch('expired', data)
+      endRefresh()
     },
     onUpdateFailure() {
       dispatch('network-error')
+      endRefresh()
     },
   }
   return Object.assign(hooks, {
@@ -217,7 +327,23 @@ export function makeSessionHooks({
     },
     kill() {
       killed = true
-      armed = false
+    },
+    retire() {
+      retired = true
+    },
+    lastRotation() {
+      return lastRotation
+    },
+    settled(): Promise<Rotation | undefined> {
+      if (!refreshInFlight) {
+        return Promise.resolve(lastRotation)
+      }
+      return new Promise(resolve => {
+        settledWaiters.push(() => resolve(lastRotation))
+      })
+    },
+    isFinished() {
+      return (killed || deleted) && !refreshInFlight
     },
   })
 }
@@ -312,10 +438,15 @@ function assertSessionDid(session: PasswordSession, did: string) {
  * Resume a stored account into a {@link SessionBundle}. Expired sessions take a
  * network resume; still-valid stored tokens take a synchronous no-network fast
  * path. Hooks are armed only after the prepare tail resolves.
+ *
+ * `onRefreshActivity` receives the session's {@link RefreshActivity} before
+ * anything is sent, so that the refreshes the resume and its preparation make
+ * can be waited for while the bundle is still being built.
  */
 export async function createSessionBundleAndResume(
   storedAccount: SessionAccount,
   onSessionChange: OnSessionChange,
+  onRefreshActivity?: (activity: RefreshActivity) => void,
 ): Promise<{account: SessionAccount; bundle: SessionBundle}> {
   const gates = features.refresh({strategy: 'prefer-low-latency'})
   let bundle!: SessionBundle
@@ -324,6 +455,7 @@ export async function createSessionBundleAndResume(
     getBundle: () => bundle,
     getDid: () => storedAccount.did,
   })
+  onRefreshActivity?.(hooks)
 
   let session: PasswordSession
   const sessionData = sessionAccountToSessionData(storedAccount)
@@ -348,7 +480,7 @@ export async function createSessionBundleAndResume(
   assertSessionDid(session, storedAccount.did)
 
   bundle = buildBundle(session, storedAccount.pdsUrl)
-  registerBundleKillSwitch(bundle, hooks.kill)
+  registerBundleLifecycle(bundle, hooks)
   // The returned account is captured again after asynchronous preparation.
   const earlyAccount =
     sessionDataToSessionAccount(
@@ -417,7 +549,7 @@ export async function createSessionBundleAndLogin(
   })
 
   bundle = buildBundle(session)
-  registerBundleKillSwitch(bundle, hooks.kill)
+  registerBundleLifecycle(bundle, hooks)
   // Seed the hook's did before it is armed.
   const earlyAccount = sessionDataToSessionAccountOrThrow(session)
   accountDid = earlyAccount.did
@@ -462,7 +594,7 @@ export function createSessionBundleFromStoredAccount(
     hooks,
   )
   bundle = buildBundle(session, storedAccount.pdsUrl)
-  registerBundleKillSwitch(bundle, hooks.kill)
+  registerBundleLifecycle(bundle, hooks)
   configureModerationForAccount(bundle, storedAccount)
 
   const account = session.destroyed
@@ -496,12 +628,35 @@ export function sessionDataToSessionAccountOrThrow(
 /**
  * Disable a replaced bundle without revoking its server session. PasswordSession
  * has no local destroy operation, so the registered lifecycle closure disables
- * its fetch and hooks instead.
+ * its fetch and hooks instead (see {@link makeSessionHooks}).
  */
 export function disposeBundle(bundle: SessionBundle | PublicSessionBundle) {
   const session = bundle.session
   if (!session || session.destroyed) {
     return
   }
-  bundleKillSwitches.get(bundle)?.()
+  bundleLifecycles.get(bundle)?.kill()
+}
+
+/**
+ * Stop a bundle from refreshing its tokens, once they belong to another
+ * session, while requests made with its access token still go out. Only the
+ * result of a refresh already in flight is still reported. See
+ * {@link makeSessionHooks}. A retired bundle still has to be disposed.
+ */
+export function retireBundle(bundle: SessionBundle | PublicSessionBundle) {
+  const session = bundle.session
+  if (!session || session.destroyed) {
+    return
+  }
+  bundleLifecycles.get(bundle)?.retire()
+}
+
+/**
+ * The bundle's {@link RefreshActivity}, if it was built over session hooks.
+ */
+export function bundleRefreshActivity(
+  bundle: SessionBundle | PublicSessionBundle,
+): RefreshActivity | undefined {
+  return bundle.session ? bundleLifecycles.get(bundle) : undefined
 }

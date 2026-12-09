@@ -97,7 +97,7 @@ import {
   disposeBundle,
   finishPreparation,
   makeSessionHooks,
-  registerBundleKillSwitch,
+  registerBundleLifecycle,
   sessionAccountToSessionData,
   type SessionBundle,
   sessionDataToSessionAccount,
@@ -471,6 +471,103 @@ describe('makeSessionHooks arm-latch + event mapping', () => {
     expect(onSessionChange.mock.calls[0][2]).toBe('network-error')
   })
 
+  it('after kill(), delivers only the update of a refresh already in flight', () => {
+    const {onSessionChange, hooks} = setup()
+    hooks.arm()
+    hooks.kill()
+    /*
+     * The server rotated the tokens even though the session was disposed, so
+     * the result must still reach the store.
+     */
+    void hooks.onUpdated?.call(fakeSession, fakeData)
+    void hooks.onDeleted?.call(fakeSession, fakeData)
+    void hooks.onUpdateFailure?.call(
+      fakeSession,
+      fakeData,
+      {} as Parameters<NonNullable<typeof hooks.onUpdateFailure>>[1],
+    )
+    expect(onSessionChange).toHaveBeenCalledTimes(1)
+    expect(onSessionChange.mock.calls[0][2]).toBe('update')
+    expect(onSessionChange.mock.calls[0][3]).toBe(fakeData)
+  })
+
+  it('after retire(), delivers only the update of a refresh already in flight', () => {
+    const {onSessionChange, hooks} = setup()
+    hooks.arm()
+    hooks.retire()
+    /*
+     * As after kill(): the server rotated the tokens all the same, so the
+     * result must still reach the owner, while nothing else does.
+     */
+    void hooks.onUpdated?.call(fakeSession, fakeData)
+    void hooks.onDeleted?.call(fakeSession, fakeData)
+    void hooks.onUpdateFailure?.call(
+      fakeSession,
+      fakeData,
+      {} as Parameters<NonNullable<typeof hooks.onUpdateFailure>>[1],
+    )
+    expect(onSessionChange).toHaveBeenCalledTimes(1)
+    expect(onSessionChange.mock.calls[0][2]).toBe('update')
+    expect(onSessionChange.mock.calls[0][3]).toBe(fakeData)
+  })
+
+  it('settles once a refresh it sent is answered, with the rotation it made', async () => {
+    let answer!: () => void
+    const fetchMock = makeMockFetch({
+      'com.atproto.server.refreshSession': () =>
+        new Promise(resolve => {
+          answer = () =>
+            resolve(
+              json({
+                accessJwt: 'access-jwt-2',
+                refreshJwt: 'refresh-jwt-2',
+                handle: makeAccount().handle,
+                did: DID,
+                emailConfirmed: true,
+                didDoc: makeDidDoc(SERVICE),
+                active: true,
+              }),
+            )
+        }),
+    })
+    await withFreshFactory(asFetch(fetchMock), async core => {
+      const hooks = core.makeSessionHooks({
+        onSessionChange: () => {},
+        getBundle: () => ({}) as SessionBundle,
+        getDid: () => DID,
+      })
+      hooks.arm()
+      const session = new PasswordSession(
+        sessionAccountToSessionData(makeAccount()),
+        hooks,
+      )
+      await expect(hooks.settled()).resolves.toBeUndefined()
+
+      const refresh = session.refresh()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      let settled = false
+      const result = hooks.settled().finally(() => {
+        settled = true
+      })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(settled).toBe(false)
+
+      answer()
+      await refresh
+      await expect(result).resolves.toEqual({
+        consumedRefreshJwt: 'refresh-jwt',
+        sessionData: expect.objectContaining({refreshJwt: 'refresh-jwt-2'}),
+      })
+    })
+  })
+
+  it('stays inert when killed before arm()', () => {
+    const {onSessionChange, hooks} = setup()
+    hooks.kill()
+    void hooks.onUpdated?.call(fakeSession, fakeData)
+    expect(onSessionChange).not.toHaveBeenCalled()
+  })
+
   it("threads the dying session payload on the 'expired' path", () => {
     /*
      * onDeleted maps to 'expired' AND threads the dying SessionData through
@@ -625,7 +722,7 @@ describe('disposeBundle kill-switch', () => {
       {...hooks},
     )
     const bundle = buildBundle(session)
-    registerBundleKillSwitch(bundle, hooks.kill)
+    registerBundleLifecycle(bundle, hooks)
 
     /*
      * Before disposal the wrapper does NOT throw synchronously - it delegates
@@ -975,7 +1072,7 @@ describe('a session destroyed or rejected during preparation', () => {
       hooks,
     )
     const bundle = buildBundle(session)
-    registerBundleKillSwitch(bundle, hooks.kill)
+    registerBundleLifecycle(bundle, hooks)
     const snapshot = jest.fn(() => 'never')
 
     await expect(
@@ -991,7 +1088,8 @@ describe('a session destroyed or rejected during preparation', () => {
 
 /*
  * `PasswordSession` adopts whatever a refresh returns, including a session for
- * another account. Such a session must not send another request.
+ * another account. Such a session must not send another request, and a
+ * resume must not turn into another account.
  */
 describe('a refresh answered with another account', () => {
   const malloryRefresh = () =>
@@ -1034,6 +1132,22 @@ describe('a refresh answered with another account', () => {
         url.endsWith('/xrpc/com.atproto.server.getSession'),
       ),
     ).toHaveLength(1)
+  })
+
+  it('resume: rejects', async () => {
+    mockConfigureModerationForAccount.mockReset()
+    mockPrefetchAgeAssuranceServerData.mockReset()
+    const fetchMock = makeMockFetch({
+      'com.atproto.server.refreshSession': malloryRefresh,
+    })
+
+    await withFreshFactory(asFetch(fetchMock), async core => {
+      // An expired access token takes the network resume.
+      await expect(
+        core.createSessionBundleAndResume(makeAccount(), jest.fn()),
+      ).rejects.toThrow('The session was resumed as another account')
+    })
+    expect(mockConfigureModerationForAccount).not.toHaveBeenCalled()
   })
 })
 

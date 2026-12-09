@@ -24,13 +24,16 @@ import {createSessionBundleAndCreateAccount} from './create-account'
 import {reportSessionFailure} from './diagnostics'
 import {pickExpiryRescueCandidate} from './expiry-rescue'
 import {type Action, getInitialState, reducer, type State} from './reducer'
+import {applyRotations, RefreshesInFlight} from './refreshes-in-flight'
 import {
   type AtpSessionEvent,
+  bundleRefreshActivity,
   createSessionBundleAndLogin,
   createSessionBundleAndResume,
   createSessionBundleFromStoredAccount,
   disposeBundle,
   type PublicSessionBundle,
+  retireBundle,
   type SessionBundle,
   sessionDataToSessionAccount,
 } from './session-core'
@@ -93,7 +96,7 @@ class SessionStore {
    */
   private adoptingDid: string | undefined
 
-  constructor() {
+  constructor(private refreshes: RefreshesInFlight) {
     // Careful: By the time this runs, `persisted` needs to already be filled.
     const initialState = getInitialState(persisted.get('session').accounts)
     addSessionDebugLog({type: 'reducer:init', state: redactState(initialState)})
@@ -128,9 +131,27 @@ class SessionStore {
   }
 
   dispatch = (action: Action) => {
-    const nextState = reducer(this.state, action)
+    const prevState = this.state
+    const nextState = reducer(prevState, action)
     this.state = nextState
-    if (nextState.currentBundleState.did) {
+    const outgoing = prevState.currentBundleState
+    const incoming = nextState.currentBundleState
+    if (incoming.bundle !== outgoing.bundle) {
+      /*
+       * From this dispatch on, other sessions may be built from the tokens the
+       * outgoing bundle holds, so it stops refreshing now rather than when the
+       * provider disposes it after the next commit. A refresh it already sent
+       * is still reported, and a sign-out of its account waits for it.
+       */
+      retireBundle(outgoing.bundle as unknown as SessionBundle)
+      const activity = bundleRefreshActivity(
+        incoming.bundle as unknown as SessionBundle | PublicSessionBundle,
+      )
+      if (incoming.did && activity) {
+        this.refreshes.track(incoming.did, activity)
+      }
+    }
+    if (incoming.did) {
       this.adoptingDid = undefined
     } else if (action.type === 'synced-accounts') {
       // The provider resumes the synced current account if it has tokens.
@@ -143,7 +164,7 @@ class SessionStore {
     // Persist synchronously without waiting for the React render cycle.
     if (nextState.needsPersist) {
       nextState.needsPersist = false
-      const currentDid = nextState.currentBundleState.did ?? this.adoptingDid
+      const currentDid = incoming.did ?? this.adoptingDid
       const persistedData = {
         accounts: nextState.accounts,
         currentAccount: nextState.accounts.find(a => a.did === currentDid),
@@ -159,16 +180,33 @@ class SessionStore {
 }
 
 /**
+ * How many times a resume starts over from the stored account when the
+ * account's tokens change while it is in flight.
+ */
+const MAX_RESUME_ATTEMPTS = 3
+
+/**
  * How many times a tab tries to resume the account another tab made current
  * when the resume fails.
  */
 const MAX_ADOPTION_ATTEMPTS = 3
 
+/**
+ * The account as every tab sees it now: the latest stored entry, which holds
+ * any rotation, sign-out or removal another tab made, even before this tab has
+ * heard of it. Every change this tab makes is stored as it is dispatched.
+ */
+function readStoredAccount(did: string): SessionAccount | undefined {
+  return persisted.readLatest('session').accounts.find(a => a.did === did)
+}
+
 export function Provider({children}: React.PropsWithChildren<{}>) {
   const ax = useAnalyticsBase()
   const cancelPendingTask = useOneTaskAtATime()
+  /** Every session of each account that may still refresh its tokens. */
+  const [refreshes] = useState(() => new RefreshesInFlight())
   // eslint-disable-next-line react/hook-use-state
-  const [store] = useState(() => new SessionStore())
+  const [store] = useState(() => new SessionStore(refreshes))
   const state = useSyncExternalStore(store.subscribe, store.getState)
   const onboardingDispatch = useOnboardingDispatch()
 
@@ -316,11 +354,21 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
         })
         emitSessionDropped()
       }
+      /*
+       * The live getter still holds the tokens the refresh consumed. A stale
+       * bundle's refresh is only kept while the stored entry holds them too.
+       */
+      const previousRefreshJwt =
+        refreshedAccount && !bundle.session.destroyed
+          ? bundle.session.session.refreshJwt
+          : undefined
+
       // Bundle identity prevents stale sessions from changing the active account.
       store.dispatch({
         type: 'received-session-event',
         bundle,
         refreshedAccount,
+        previousRefreshJwt,
         accountDid,
         sessionEvent,
       })
@@ -469,8 +517,16 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
   )
 
   /**
-   * Make `storedAccount` current, resuming its session from its tokens. If the
-   * account is signed out or removed meanwhile, it is not made current.
+   * Make the stored account `did` current, resuming its session from the
+   * tokens it holds.
+   *
+   * The account is read as stored, not as the caller last saw it, and resumed
+   * from the newest tokens a refresh of a live bundle that was replaced
+   * already rotated to. A refresh still in flight is not waited for (see
+   * `RefreshesInFlight`): if its result changes the stored tokens before the
+   * resume lands, the resume starts over from them, a bounded number of
+   * times. If the account is signed out or removed meanwhile, it is not made
+   * current.
    *
    * Like other session work, a resume is dropped when newer work cancels it.
    * An adoption of the account another tab made current is not, as long as
@@ -479,7 +535,7 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
    */
   const resumeAccount = useCallback(
     async (
-      storedAccount: SessionAccount,
+      did: string,
       {
         isSwitchingAccounts = false,
         isAdoption = false,
@@ -487,44 +543,76 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
     ) => {
       const signal = cancelPendingTask()
       const isCancelled = () =>
-        signal.aborted && !(isAdoption && store.isAdopting(storedAccount.did))
-      const {bundle, account} = await createSessionBundleAndResume(
-        storedAccount,
-        onSessionChange,
-      )
+        signal.aborted && !(isAdoption && store.isAdopting(did))
+      for (let attempt = 1; ; attempt++) {
+        const stored = readStoredAccount(did)
+        if (!stored || !hasSessionTokens(stored)) {
+          return
+        }
+        const resumedFrom = applyRotations(stored, refreshes.rotations(did))
+        const {bundle, account} = await createSessionBundleAndResume(
+          resumedFrom,
+          onSessionChange,
+          activity => refreshes.track(did, activity),
+        )
 
-      if (isCancelled()) {
-        // The factory returns an armed bundle, so a superseded resume must dispose it.
-        disposeBundle(bundle)
+        /*
+         * A cross-tab logout may clear or remove the account while resume
+         * is in flight, and another session may rotate its tokens. Check
+         * the account entry rather than the current did so ordinary account
+         * switching remains valid.
+         */
+        const latestRefreshJwt = readStoredAccount(did)?.refreshJwt
+        const isUnchanged =
+          !!latestRefreshJwt &&
+          (latestRefreshJwt === stored.refreshJwt ||
+            latestRefreshJwt === resumedFrom.refreshJwt)
+        if (isCancelled() || !isUnchanged) {
+          /*
+           * The bundle's resume may have spent the stored token. Its result
+           * is kept like that of a replaced bundle's refresh: only while
+           * the account still holds the token it consumed.
+           */
+          if (account.refreshJwt !== resumedFrom.refreshJwt) {
+            store.dispatch({
+              type: 'received-session-event',
+              bundle,
+              accountDid: did,
+              refreshedAccount: account,
+              previousRefreshJwt: resumedFrom.refreshJwt,
+              sessionEvent: 'update',
+            })
+          }
+          // The factory returns an armed bundle, so a dropped resume must dispose it.
+          disposeBundle(bundle)
+          if (isCancelled() || !latestRefreshJwt) {
+            return
+          }
+          if (attempt < MAX_RESUME_ATTEMPTS) {
+            continue
+          }
+          throw new Error(
+            'The tokens of the account kept changing while it was resumed',
+          )
+        }
+        store.dispatch({
+          type: 'switched-to-account',
+          newBundle: bundle,
+          newAccount: account,
+        })
+        addSessionDebugLog({
+          type: 'method:end',
+          method: 'resumeSession',
+          account: redactAccount(account),
+        })
+        if (isSwitchingAccounts) {
+          // reset onboarding flow on switch account
+          onboardingDispatch({type: 'skip'})
+        }
         return
-      }
-      /*
-       * A cross-tab logout may clear or remove the account while resume is in
-       * flight. Check the account entry rather than the current did so ordinary
-       * account switching remains valid.
-       */
-      const latest = store.getState()
-      const latestEntry = latest.accounts.find(a => a.did === account.did)
-      if (!latestEntry || !latestEntry.refreshJwt) {
-        disposeBundle(bundle)
-        return
-      }
-      store.dispatch({
-        type: 'switched-to-account',
-        newBundle: bundle,
-        newAccount: account,
-      })
-      addSessionDebugLog({
-        type: 'method:end',
-        method: 'resumeSession',
-        account: redactAccount(account),
-      })
-      if (isSwitchingAccounts) {
-        // reset onboarding flow on switch account
-        onboardingDispatch({type: 'skip'})
       }
     },
-    [store, onSessionChange, cancelPendingTask, onboardingDispatch],
+    [store, refreshes, onSessionChange, cancelPendingTask, onboardingDispatch],
   )
 
   const resumeSession = useCallback<SessionApiContext['resumeSession']>(
@@ -534,7 +622,7 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
         method: 'resumeSession',
         account: redactAccount(storedAccount),
       })
-      await resumeAccount(storedAccount, {isSwitchingAccounts})
+      await resumeAccount(storedAccount.did, {isSwitchingAccounts})
     },
     [resumeAccount],
   )
@@ -544,22 +632,19 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
    * a bounded number of times, while this tab is still adopting the account.
    */
   const adoptAccount = useCallback(
-    async (storedAccount: SessionAccount) => {
+    async (did: string) => {
       addSessionDebugLog({
         type: 'method:start',
         method: 'resumeSession',
-        account: redactAccount(storedAccount),
+        account: redactAccount(readStoredAccount(did)),
       })
       for (let attempt = 1; ; attempt++) {
         try {
-          await resumeAccount(storedAccount, {isAdoption: true})
+          await resumeAccount(did, {isAdoption: true})
           return
         } catch {
           // Stays logged out, as after any failed resume.
-          if (
-            attempt >= MAX_ADOPTION_ATTEMPTS ||
-            !store.isAdopting(storedAccount.did)
-          ) {
+          if (attempt >= MAX_ADOPTION_ATTEMPTS || !store.isAdopting(did)) {
             return
           }
         }
@@ -703,7 +788,7 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
       if (syncedAccount && syncedAccount.refreshJwt) {
         if (syncedAccount.did !== state.currentBundleState.did) {
           // The leader refreshes before broadcasting, so followers receive fresh tokens.
-          void adoptAccount(syncedAccount)
+          void adoptAccount(syncedAccount.did)
         } else {
           /*
            * PasswordSession cannot be patched in place. Rebuild from the tokens
@@ -812,8 +897,11 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
    * Disposal is deferred to this post-commit effect deliberately: components may
    * still render against the outgoing bundle during the commit that swaps it, so
    * disabling its session inline would pull the transport out from under them.
-   * The reducer's bundle-identity guard drops any events the not-yet-disposed
-   * session emits in that window.
+   * It was already retired in the dispatch that replaced it, so it cannot
+   * refresh in that window. A refresh it had already sent is still reported,
+   * and kept by the reducer as for any replaced bundle; until it is answered,
+   * the bundle stays tracked in `refreshes`, so that nothing else spends or
+   * revokes the token it is spending.
    */
   useEffect(() => {
     if (currentBundleRef.current !== bundle) {
@@ -824,7 +912,6 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
         prevBundleId: getBundleId(prevBundle),
         nextBundleId: getBundleId(bundle),
       })
-      // Replaced bundles must never consume another refresh token.
       disposeBundle(prevBundle)
     }
   }, [bundle])

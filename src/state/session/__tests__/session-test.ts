@@ -1308,6 +1308,103 @@ describe('session', () => {
     expect(state.currentBundleState.did).toBe(undefined)
   })
 
+  it('keeps the result of a refresh a replaced bundle had in flight', () => {
+    let state = getInitialState([])
+
+    const aliceBundle = makeBundle('https://alice.com')
+    const bobBundle = makeBundle('https://bob.com')
+    const aliceAccount = makeAccount('https://alice.com', {
+      active: true,
+      did: 'alice-did',
+      handle: 'alice.test',
+      accessJwt: 'alice-access-jwt-1',
+      refreshJwt: 'alice-refresh-jwt-1',
+    })
+    const bobAccount = makeAccount('https://bob.com', {
+      active: true,
+      did: 'bob-did',
+      handle: 'bob.test',
+      accessJwt: 'bob-access-jwt-1',
+      refreshJwt: 'bob-refresh-jwt-1',
+    })
+    const aliceRefreshed = makeAccount('https://alice.com', {
+      active: true,
+      did: 'alice-did',
+      handle: 'alice.test',
+      accessJwt: 'alice-access-jwt-2',
+      refreshJwt: 'alice-refresh-jwt-2',
+    })
+    const lateRefresh: Action = {
+      type: 'received-session-event',
+      accountDid: 'alice-did',
+      bundle: aliceBundle,
+      refreshedAccount: aliceRefreshed,
+      previousRefreshJwt: 'alice-refresh-jwt-1',
+      sessionEvent: 'update',
+    }
+    state = run(state, [
+      {
+        type: 'switched-to-account',
+        newBundle: aliceBundle,
+        newAccount: aliceAccount,
+      },
+      {
+        type: 'switched-to-account',
+        newBundle: bobBundle,
+        newAccount: bobAccount,
+      },
+    ])
+    state.needsPersist = false
+
+    /*
+     * Alice's refresh was in flight when we switched to Bob. The server has
+     * rotated her tokens, so the stored refresh token is spent; the rotated
+     * tokens must be kept, without touching the current account.
+     */
+    const afterRefresh = run(state, [lateRefresh])
+    expect(afterRefresh.accounts[1].accessJwt).toBe('alice-access-jwt-2')
+    expect(afterRefresh.accounts[1].refreshJwt).toBe('alice-refresh-jwt-2')
+    expect(afterRefresh.currentBundleState.did).toBe('bob-did')
+    expect(afterRefresh.currentBundleState.bundle).toBe(bobBundle)
+    expect(afterRefresh.needsPersist).toBe(true)
+
+    // A refresh the entry has moved past is not applied.
+    const newer = run(state, [
+      {
+        type: 'received-session-event',
+        accountDid: 'alice-did',
+        bundle: aliceBundle,
+        refreshedAccount: aliceRefreshed,
+        previousRefreshJwt: 'alice-refresh-jwt-0',
+        sessionEvent: 'update',
+      },
+    ])
+    expect(newer).toBe(state)
+
+    // An account removed meanwhile is not restored.
+    const removed = run(state, [
+      {type: 'removed-account', accountDid: 'alice-did'},
+    ])
+    expect(run(removed, [lateRefresh])).toBe(removed)
+
+    // Nor are the tokens of an account signed out meanwhile.
+    const signedOut = run(state, [{type: 'logged-out-every-account'}])
+    expect(run(signedOut, [lateRefresh])).toBe(signedOut)
+
+    // A stale bundle's expiry still changes nothing.
+    expect(
+      run(state, [
+        {
+          type: 'received-session-event',
+          accountDid: 'alice-did',
+          bundle: aliceBundle,
+          refreshedAccount: undefined,
+          sessionEvent: 'expired',
+        },
+      ]),
+    ).toBe(state)
+  })
+
   it('applies an update from the current bundle', () => {
     let state = getInitialState([])
 

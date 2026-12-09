@@ -28,7 +28,7 @@ import {
   finishPreparation,
   makeSessionHooks,
   type OnSessionChange,
-  registerBundleKillSwitch,
+  registerBundleLifecycle,
   type SessionBundle,
 } from './session-core'
 import {sessionDataToSessionAccount} from './session-data'
@@ -79,7 +79,7 @@ export async function createSessionBundleAndCreateAccount(
   )
 
   bundle = buildBundle(session)
-  registerBundleKillSwitch(bundle, hooks.kill)
+  registerBundleLifecycle(bundle, hooks)
   // Seed the hook and the deferred writes with refresh-stable account fields.
   const earlyAccount = snapshotNewAccount(session, email)
   accountDid = earlyAccount.did

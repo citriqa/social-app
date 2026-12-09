@@ -54,6 +54,7 @@ jest.mock('#/state/persisted', () => {
     write: (key: string, value: Schema['session']) => {
       if (key === 'session') {
         mockPersistedWrites.push(value)
+        mockPersisted.latest = value
       }
       return Promise.resolve()
     },
@@ -679,6 +680,52 @@ describe('cross-tab sync', () => {
 
       expect(mockResume).toHaveBeenCalledTimes(1)
     })
+  })
+})
+
+/*
+ * Switching accounts replaces the bundle, but a refresh it already sent still
+ * rotates the tokens on the server. Dropping that result would leave a spent
+ * refresh token in storage, so switching back would sign the account out.
+ */
+describe('refresh in flight on a replaced bundle', () => {
+  it('stores the rotated tokens without switching back', async () => {
+    const account = makeAccount()
+    const bundle = makeBundle(account)
+    const {api, onSessionChange, currentAccount} = await renderLoggedIn(
+      account,
+      bundle,
+    )
+
+    const bob = makeNamedAccount('bob')
+    /* another tab signed Bob in, so he can be switched to */
+    act(() => {
+      emitSynced(mockPersisted, mockPersistedListeners, {
+        accounts: [account, bob],
+        currentAccount: account,
+      })
+    })
+    mockResume.mockResolvedValueOnce({bundle: makeBundle(bob), account: bob})
+    await act(async () => {
+      await api.resumeSession(bob, true)
+    })
+    expect(currentAccount()?.did).toBe(bob.did)
+
+    act(() => {
+      onSessionChange(
+        bundle as unknown as SessionBundle,
+        DID,
+        'update',
+        refreshedData('refresh-jwt-2'),
+      )
+    })
+
+    expect(currentAccount()?.did).toBe(bob.did)
+    const written = mockPersistedWrites[mockPersistedWrites.length - 1]
+    expect(written.currentAccount?.did).toBe(bob.did)
+    expect(written.accounts.find(a => a.did === DID)?.refreshJwt).toBe(
+      'refresh-jwt-2',
+    )
   })
 })
 

@@ -41,6 +41,12 @@ export type SessionApiContext = {
   logoutEveryAccount: (
     logContext: Metrics['account:loggedOut']['logContext'],
   ) => void
+  /**
+   * Makes `account` current. It is resumed from its tokens as stored, not
+   * from the tokens passed in, which may have been rotated since. Resolves
+   * without switching if the account is signed out or removed meanwhile, or
+   * if newer session work superseded the switch.
+   */
   resumeSession: (
     account: SessionAccount,
     isSwitchingAccounts?: boolean,
