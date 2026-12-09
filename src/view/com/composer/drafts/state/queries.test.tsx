@@ -2,11 +2,16 @@ import {QueryClient, QueryClientProvider} from '@tanstack/react-query'
 import {act, renderHook, waitFor} from '@testing-library/react-native'
 
 import {useAppviewClient, useChatClient} from '#/state/session'
-import {type ComposerState} from '#/view/com/composer/state/composer'
+import {
+  composerReducer,
+  type ComposerState,
+  createComposerState,
+} from '#/view/com/composer/state/composer'
 import {app} from '#/lexicons'
 import {composerStateToDraft} from './api'
 import {logger} from './logger'
 import {useSaveDraftMutation} from './queries'
+import * as storage from './storage'
 
 jest.unmock('multiformats/cid')
 jest.mock('#/lib/async/timeout', () => ({
@@ -18,8 +23,19 @@ jest.mock('#/state/session', () => ({
 }))
 jest.mock('#/analytics', () => ({useAnalytics: jest.fn()}))
 jest.mock('#/analytics/identifiers', () => ({getDeviceId: () => 'device'}))
+jest.mock('#/state/gallery', () => ({createInitialImages: jest.fn()}))
+jest.mock('#/state/queries/postgate/util', () => ({
+  createPostgateRecord: jest.fn(() => ({})),
+}))
+jest.mock('#/state/queries/threadgate', () => ({
+  threadgateRecordToAllowUISetting: jest.fn(() => []),
+}))
 jest.mock('./api', () => ({composerStateToDraft: jest.fn()}))
-jest.mock('./storage', () => ({}))
+jest.mock('./storage', () => ({
+  mediaExists: jest.fn(() => false),
+  saveMediaToLocal: jest.fn(),
+  deleteMediaFromLocal: jest.fn(),
+}))
 jest.mock('./logger', () => ({
   logger: {debug: jest.fn(), error: jest.fn(), warn: jest.fn()},
 }))
@@ -153,4 +169,50 @@ it('does not poll when the write fails', async () => {
   })
   expect(read).not.toHaveBeenCalled()
   expect(invalidate).not.toHaveBeenCalled()
+})
+
+it('deletes the media copies of an earlier save of a new draft', async () => {
+  const {hook} = setup()
+  let state = createComposerState({
+    initText: undefined,
+    initMention: undefined,
+    initImageUris: undefined,
+    initQuoteUri: undefined,
+    initInteractionSettings: undefined,
+  })
+
+  /*
+   * Images in a never-loaded draft have no localRefPath, so every save
+   * copies them under fresh refs.
+   */
+  jest.mocked(composerStateToDraft).mockResolvedValueOnce({
+    draft,
+    localRefPaths: new Map([['image:first', '/cache/photo.jpg']]),
+  })
+  const first = await act(() =>
+    hook.result.current.mutateAsync({composerState: state}),
+  )
+  state = composerReducer(state, {
+    type: 'mark_saved',
+    draftId: first.draftId,
+    localRefs: new Set(first.localRefPaths.keys()),
+  })
+
+  jest.mocked(composerStateToDraft).mockResolvedValueOnce({
+    draft,
+    localRefPaths: new Map([['image:second', '/cache/photo.jpg']]),
+  })
+  await act(() =>
+    hook.result.current.mutateAsync({
+      composerState: state,
+      existingDraftId: state.draftId,
+    }),
+  )
+
+  expect(storage.saveMediaToLocal).toHaveBeenCalledWith(
+    'image:second',
+    '/cache/photo.jpg',
+  )
+  expect(storage.deleteMediaFromLocal).toHaveBeenCalledTimes(1)
+  expect(storage.deleteMediaFromLocal).toHaveBeenCalledWith('image:first')
 })
