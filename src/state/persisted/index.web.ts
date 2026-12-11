@@ -67,16 +67,20 @@ export async function write<K extends keyof Schema>(
   key: K,
   value: Schema[K],
 ): Promise<void> {
-  const next = readFromStorage()
-  if (next) {
-    // The storage could have been updated by a different tab before this tab is notified.
-    // Make sure this write is applied on top of the latest data in the storage as long as it's valid.
-    _state = next
-    // Don't fire the update listeners yet to avoid a loop.
-    // If there was a change, we'll receive the broadcast event soon enough which will do that.
-  }
+  /*
+   * The storage could have been updated by a different tab before this tab is
+   * notified. Make sure this write is applied on top of the latest data in the
+   * storage as long as it's valid.
+   *
+   * That data is only adopted as `_state` along with this write. A no-op write
+   * leaves `_state` alone: `readFromStorage` returns the same object for
+   * unchanged data, so adopting it would make the other tab's queued
+   * broadcast or storage event see `next === _state` and never notify the
+   * listeners of its change.
+   */
+  const latest = readFromStorage() ?? _state
   try {
-    if (JSON.stringify({v: _state[key]}) === JSON.stringify({v: value})) {
+    if (JSON.stringify({v: latest[key]}) === JSON.stringify({v: value})) {
       // Fast path for updates that are guaranteed to be noops.
       // This is good mostly because it avoids useless broadcasts to other tabs.
       return
@@ -84,8 +88,12 @@ export async function write<K extends keyof Schema>(
   } catch (e) {
     // Ignore and go through the normal path.
   }
+  /*
+   * Don't fire the update listeners for the other tab's changes yet to avoid
+   * a loop. We'll receive its broadcast event soon enough, which will do that.
+   */
   _state = normalizeData({
-    ..._state,
+    ...latest,
     [key]: value,
   })
   writeToStorage(_state)
