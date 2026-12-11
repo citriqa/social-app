@@ -70,10 +70,16 @@ export async function composerStateToDraft(
   localRefPaths: Map<string, string>
 }> {
   const localRefPaths = new Map<string, string>()
+  const loadedVideoLocalRefs = getLoadedVideoLocalRefs(state.loadedMediaMap)
 
   const posts: app.bsky.draft.defs.DraftPost[] = await Promise.all(
     state.thread.posts.map(post => {
-      return postDraftToServerPost(clients, post, localRefPaths)
+      return postDraftToServerPost(
+        clients,
+        post,
+        localRefPaths,
+        loadedVideoLocalRefs,
+      )
     }),
   )
 
@@ -102,6 +108,7 @@ async function postDraftToServerPost(
   clients: LinkResolvers,
   post: PostDraft,
   localRefPaths: Map<string, string>,
+  loadedVideoLocalRefs: Map<string, string>,
 ): Promise<app.bsky.draft.defs.DraftPost> {
   const draftPost: app.bsky.draft.defs.DraftPost = {
     $type: 'app.bsky.draft.defs#draftPost',
@@ -130,7 +137,11 @@ async function postDraftToServerPost(
         items: serializeImages(post.embed.media.images, localRefPaths),
       }
     } else if (post.embed.media.type === 'video') {
-      const video = await serializeVideo(post.embed.media.video, localRefPaths)
+      const video = await serializeVideo(
+        post.embed.media.video,
+        localRefPaths,
+        loadedVideoLocalRefs,
+      )
       if (video) {
         draftPost.embedVideos = [video]
       }
@@ -205,12 +216,33 @@ function serializeImages(
 }
 
 /**
+ * The localRef path of each video loaded from the draft, by the path it was
+ * loaded at.
+ */
+function getLoadedVideoLocalRefs(
+  loadedMediaMap: Map<string, string> | undefined,
+): Map<string, string> {
+  const refs = new Map<string, string>()
+  for (const [localRefPath, path] of loadedMediaMap ?? []) {
+    if (localRefPath.startsWith('video:')) {
+      refs.set(path, localRefPath)
+    }
+  }
+  return refs
+}
+
+/**
  * Serialize video to server format with localRef path.
  * The localRef path encodes the mime type: `video:${mimeType}:${nanoid()}`
+ *
+ * A video still read from the file it was loaded from keeps that file's
+ * localRef path, as images do. Saving it under a new one would delete the
+ * file the composer still reads it from.
  */
 async function serializeVideo(
   videoState: VideoState,
   localRefPaths: Map<string, string>,
+  loadedVideoLocalRefs: Map<string, string>,
 ): Promise<app.bsky.draft.defs.DraftEmbedVideo | undefined> {
   // Only save videos that have been compressed (have a video file)
   if (!videoState.video) {
@@ -220,7 +252,9 @@ async function serializeVideo(
   // Encode mime type in the path for restoration
   const mimeType = videoState.video.mimeType || 'video/mp4'
   const ext = mimeToExt(mimeType)
-  const localRefPath = `video:${mimeType}:${nanoid()}.${ext}`
+  const localRefPath =
+    loadedVideoLocalRefs.get(videoState.video.uri) ??
+    `video:${mimeType}:${nanoid()}.${ext}`
   localRefPaths.set(localRefPath, videoState.video.uri)
 
   // Read caption file contents as text
