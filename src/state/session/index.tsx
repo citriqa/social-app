@@ -105,6 +105,12 @@ class SessionStore {
    * log every other tab out, so writes keep this account current instead.
    */
   private adoptingDid: string | undefined
+  /**
+   * Bundles replaced since the provider last disposed them. Several can pile
+   * up before React commits, and only the one rendered last is seen by the
+   * provider's own state.
+   */
+  private replacedBundles: (SessionBundle | PublicSessionBundle)[] = []
 
   constructor(private refreshes: RefreshesInFlight) {
     // Careful: By the time this runs, `persisted` needs to already be filled.
@@ -115,6 +121,18 @@ class SessionStore {
 
   getState = (): State => {
     return this.state
+  }
+
+  /**
+   * Hand over the bundles replaced since the last call, for disposal, except
+   * `rendered`, which components may still be rendering against.
+   */
+  takeReplacedBundles(
+    rendered: SessionBundle | PublicSessionBundle,
+  ): (SessionBundle | PublicSessionBundle)[] {
+    const replaced = this.replacedBundles.filter(b => b !== rendered)
+    this.replacedBundles = this.replacedBundles.filter(b => b === rendered)
+    return replaced
   }
 
   subscribe = (listener: () => void) => {
@@ -154,6 +172,9 @@ class SessionStore {
        * is still reported, and a sign-out of its account waits for it.
        */
       retireBundle(outgoing.bundle as unknown as SessionBundle)
+      this.replacedBundles.push(
+        outgoing.bundle as unknown as SessionBundle | PublicSessionBundle,
+      )
       const activity = bundleRefreshActivity(
         incoming.bundle as unknown as SessionBundle | PublicSessionBundle,
       )
@@ -946,7 +967,6 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
     window.bundle = bundle
   }, [bundle])
 
-  const currentBundleRef = useRef(bundle)
   /*
    * Disposal is deferred to this post-commit effect deliberately: components may
    * still render against the outgoing bundle during the commit that swaps it, so
@@ -955,20 +975,19 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
    * refresh in that window. A refresh it had already sent is still reported,
    * and kept by the reducer as for any replaced bundle; until it is answered,
    * the bundle stays tracked in `refreshes`, so that nothing else spends or
-   * revokes the token it is spending.
+   * revokes the token it is spending. Every bundle replaced since the last
+   * commit is disposed, including one replaced again before it was rendered.
    */
   useEffect(() => {
-    if (currentBundleRef.current !== bundle) {
-      const prevBundle = currentBundleRef.current
-      currentBundleRef.current = bundle
+    for (const replaced of store.takeReplacedBundles(bundle)) {
       addSessionDebugLog({
         type: 'bundle:switch',
-        prevBundleId: getBundleId(prevBundle),
+        prevBundleId: getBundleId(replaced),
         nextBundleId: getBundleId(bundle),
       })
-      disposeBundle(prevBundle)
+      disposeBundle(replaced)
     }
-  }, [bundle])
+  }, [store, bundle])
 
   return (
     <BundleContext.Provider value={bundle}>

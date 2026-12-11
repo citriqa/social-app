@@ -688,6 +688,48 @@ describe('cross-tab sync', () => {
  * rotates the tokens on the server. Dropping that result would leave a spent
  * refresh token in storage, so switching back would sign the account out.
  */
+describe('disposing replaced bundles', () => {
+  it('disposes a bundle replaced again before it was rendered', async () => {
+    const account = makeAccount()
+    const bundle = makeBundle(account)
+    const {onSessionChange, currentAccount} = await renderLoggedIn(
+      account,
+      bundle,
+    )
+    const gen2 = makeAccount({
+      accessJwt: 'access-jwt-2',
+      refreshJwt: 'refresh-jwt-2',
+    })
+    const gen3 = makeAccount({
+      accessJwt: 'access-jwt-3',
+      refreshJwt: 'refresh-jwt-3',
+    })
+
+    // Two rescues in a row, with no render in between.
+    act(() => {
+      mockPersisted.latest = {accounts: [gen2], currentAccount: gen2}
+      onSessionChange(
+        bundle as unknown as SessionBundle,
+        DID,
+        'expired',
+        dyingData('refresh-jwt'),
+      )
+      mockPersisted.latest = {accounts: [gen3], currentAccount: gen3}
+      onSessionChange(
+        mockRebuilds[0].bundle as unknown as SessionBundle,
+        DID,
+        'expired',
+        dyingData('refresh-jwt-2'),
+      )
+    })
+
+    expect(currentAccount()?.refreshJwt).toBe('refresh-jwt-3')
+    expect(mockDisposeBundle).toHaveBeenCalledWith(bundle)
+    expect(mockDisposeBundle).toHaveBeenCalledWith(mockRebuilds[0].bundle)
+    expect(mockDisposeBundle).not.toHaveBeenCalledWith(mockRebuilds[1].bundle)
+  })
+})
+
 describe('refresh in flight on a replaced bundle', () => {
   it('stores the rotated tokens without switching back', async () => {
     const account = makeAccount()
