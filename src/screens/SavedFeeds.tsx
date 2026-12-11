@@ -1,5 +1,5 @@
-import {useEffect, useRef, useState} from 'react'
-import {AccessibilityInfo, View} from 'react-native'
+import {useState} from 'react'
+import {View} from 'react-native'
 import type Animated from 'react-native-reanimated'
 import {useAnimatedRef, useScrollOffset} from 'react-native-reanimated'
 import {TID} from '@atproto/common-web'
@@ -41,10 +41,10 @@ import {Trash_Stroke2_Corner0_Rounded as TrashIcon} from '#/components/icons/Tra
 import {Warning_Stroke2_Corner0_Rounded as WarningIcon} from '#/components/icons/Warning'
 import * as Layout from '#/components/Layout'
 import {InlineLinkText} from '#/components/Link'
+import {LiveRegion} from '#/components/LiveRegion'
 import {Loader} from '#/components/Loader'
 import * as Toast from '#/components/Toast'
 import {Text} from '#/components/Typography'
-import {IS_IOS} from '#/env'
 import {type app} from '#/lexicons'
 
 type Props = NativeStackScreenProps<CommonNavigatorParams, 'SavedFeeds'>
@@ -702,7 +702,6 @@ function InvalidFeedsNotice({
   removedCount: number
 }) {
   const {t: l} = useLinguiMacro()
-  const {screenReaderEnabled} = useA11y()
   const removedMessage =
     removedCount > 0
       ? plural(removedCount, {
@@ -716,31 +715,14 @@ function InvalidFeedsNotice({
       ? l`Some saved feeds are invalid. Remove them before saving your changes.`
       : ''
   const message = [removedMessage, remainingMessage].filter(Boolean).join(' ')
-  const previousMessage = useRef(message)
-
-  /** React Native doesn’t support accessibilityLiveRegion="polite" on iOS. */
-  useEffect(() => {
-    if (
-      IS_IOS &&
-      screenReaderEnabled &&
-      message &&
-      message !== previousMessage.current
-    ) {
-      AccessibilityInfo.announceForAccessibilityWithOptions(message, {
-        queue: true,
-      })
-    }
-    previousMessage.current = message
-  }, [message, screenReaderEnabled])
-
   return (
-    <View accessibilityLiveRegion="polite" style={message ? a.p_lg : undefined}>
+    <LiveRegion message={message} style={message ? a.p_lg : undefined}>
       {message ? (
         <Admonition type={invalidCount > 0 ? 'warning' : 'info'}>
           {message}
         </Admonition>
       ) : null}
-    </View>
+    </LiveRegion>
   )
 }
 
