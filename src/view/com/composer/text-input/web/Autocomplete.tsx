@@ -141,6 +141,11 @@ const MentionList = forwardRef<
 
   useImperativeHandle(ref, () => ({
     onKeyDown: ({event}) => {
+      // With nothing to choose from, keys keep their usual effect.
+      if (!moderationOpts || items.length === 0) {
+        return false
+      }
+
       if (event.key === 'ArrowUp') {
         upHandler()
         return true
