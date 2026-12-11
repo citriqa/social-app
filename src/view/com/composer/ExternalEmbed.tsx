@@ -9,6 +9,7 @@ import {
 } from '#/state/queries/resolve-link'
 import {ExternalEmbedRemoveBtn} from '#/view/com/composer/ExternalEmbedRemoveBtn'
 import {atoms as a, useTheme} from '#/alf'
+import {getInertProps} from '#/components/Inert'
 import {Loader} from '#/components/Loader'
 import {AtCard} from '#/components/Post/Embed/AtCard'
 import {getAtCardProvider} from '#/components/Post/Embed/AtCard/providers'
@@ -194,7 +195,7 @@ export const ExternalEmbedLink = ({
   return (
     <View style={[a.mb_xl, a.overflow_hidden, t.atoms.border_contrast_medium]}>
       {linkComponent ? (
-        <View style={{pointerEvents: 'none'}}>{linkComponent}</View>
+        <View {...getInertProps(true)}>{linkComponent}</View>
       ) : error ? (
         <Container style={[a.align_start, a.p_md, a.gap_xs]}>
           <Text numberOfLines={1} style={t.atoms.text_contrast_high}>
