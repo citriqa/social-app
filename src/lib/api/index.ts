@@ -9,7 +9,16 @@ import {RichText} from '@bsky/sdk/richtext'
 import {t} from '@lingui/core/macro'
 import {type QueryClient} from '@tanstack/react-query'
 
-import {type LinkResolvers} from '#/lib/api/resolve'
+import {
+  getQuoteBlockForLink,
+  getQuoteLink,
+  getReplyBlock,
+} from '#/lib/api/interactions'
+import {
+  EmbeddingDisabledError,
+  type LinkResolvers,
+  PostNotFoundError,
+} from '#/lib/api/resolve'
 import {withCreator} from '#/lib/at-card'
 import {IMAGE_SIZE_CONFIG_POSTS} from '#/lib/constants'
 import {isNetworkError} from '#/lib/strings/errors'
@@ -226,13 +235,35 @@ export class ReplyDeletedError extends Error {
   }
 }
 
+/** The posting account may not reply to the post. */
+export class ReplyNotAllowedError extends Error {
+  constructor() {
+    super('The posting account cannot reply to this post')
+  }
+}
+
+/** The posting account may not quote the post. */
+export class QuoteNotAllowedError extends Error {
+  constructor() {
+    super('The posting account cannot quote this post')
+    this.name = 'QuoteNotAllowedError'
+  }
+}
+
 async function resolveReply(appviewClient: Client, replyTo: string) {
   const data = await appviewClient.call(app.bsky.feed.getPosts, {
     uris: [replyTo as AtUriString],
   })
   const parentPost = data.posts[0]
-  if (!parentPost) {
-    throw new ReplyDeletedError()
+  /*
+   * The composer checks whether a reply is allowed before it opens, but a
+   * block or the thread's reply settings may have changed since.
+   */
+  switch (getReplyBlock(parentPost)) {
+    case 'reply-not-visible':
+      throw new ReplyDeletedError()
+    case 'reply-not-allowed':
+      throw new ReplyNotAllowedError()
   }
 
   const parentRef = {
@@ -303,16 +334,22 @@ async function resolveEmbed(
   if (resolvedMedia) {
     return resolvedMedia
   }
-  if (draft.embed.link) {
+  const quoteLink = getQuoteLink(draft.embed)
+  if (quoteLink) {
     const resolvedLink = await fetchResolveLinkQuery(
       queryClient,
       {appviewClient, chatClient},
-      draft.embed.link.uri,
+      quoteLink,
     )
+    // A link to a post, which a short link may be, quotes it.
     if (resolvedLink.type === 'record') {
       return {
         $type: 'app.bsky.embed.record',
-        record: resolvedLink.record,
+        record: await resolveRecord(
+          {appviewClient, chatClient},
+          queryClient,
+          quoteLink,
+        ),
       }
     }
   }
@@ -503,9 +540,21 @@ async function resolveRecord(
   queryClient: QueryClient,
   uri: string,
 ): Promise<com.atproto.repo.strongRef.Main> {
-  const resolvedLink = await fetchResolveLinkQuery(queryClient, clients, uri)
-  if (resolvedLink.type !== 'record') {
+  /*
+   * The composer resolved the quote as it was added, but a block or quote
+   * setting may have changed since.
+   */
+  const check = await getQuoteBlockForLink(queryClient, {url: uri, clients})
+  switch (check.block) {
+    case 'quote-not-visible':
+      throw new PostNotFoundError()
+    case 'quote-not-allowed':
+      throw check.isEmbeddingDisabled
+        ? new EmbeddingDisabledError()
+        : new QuoteNotAllowedError()
+  }
+  if (check.resolved?.type !== 'record') {
     throw Error(t`Expected uri to resolve to a record`)
   }
-  return resolvedLink.record
+  return check.resolved.record
 }

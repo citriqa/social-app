@@ -93,6 +93,14 @@ export class EmbeddingDisabledError extends Error {
   }
 }
 
+/** A linked post doesn't exist or the reader can't see it. */
+export class PostNotFoundError extends Error {
+  constructor() {
+    super('getPost: post not found')
+    this.name = 'PostNotFoundError'
+  }
+}
+
 /**
  * The clients a link resolution may need.
  *
@@ -219,7 +227,7 @@ export async function resolveLink(
     if (data.posts[0]) {
       return data.posts[0]
     }
-    throw new Error('getPost: post not found')
+    throw new PostNotFoundError()
   }
 
   // Forked from useFetchDid. TODO: move into RQ.

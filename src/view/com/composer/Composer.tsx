@@ -53,7 +53,7 @@ import {useNavigation} from '@react-navigation/native'
 import {useQueries, useQuery, useQueryClient} from '@tanstack/react-query'
 
 import * as apilib from '#/lib/api/index'
-import {EmbeddingDisabledError} from '#/lib/api/resolve'
+import {EmbeddingDisabledError, PostNotFoundError} from '#/lib/api/resolve'
 import {useAppState} from '#/lib/appState'
 import {retry} from '#/lib/async/retry'
 import {until} from '#/lib/async/until'
@@ -1186,14 +1186,21 @@ export const ComposePost = ({
         })
       }
     } catch (e) {
-      logger.error(e instanceof Error ? e : String(e), {
-        message: `Composer: create post failed`,
-        hasImages: filteredThread.posts.some(
-          p =>
-            p.embed.media?.type === 'images' ||
-            p.embed.media?.type === 'gallery',
-        ),
-      })
+      // Refusals the composer explains below are not logged.
+      if (!(
+        e instanceof apilib.ReplyNotAllowedError ||
+        e instanceof apilib.QuoteNotAllowedError ||
+        e instanceof PostNotFoundError
+      )) {
+        logger.error(e instanceof Error ? e : String(e), {
+          message: `Composer: create post failed`,
+          hasImages: filteredThread.posts.some(
+            p =>
+              p.embed.media?.type === 'images' ||
+              p.embed.media?.type === 'gallery',
+          ),
+        })
+      }
 
       let err = e instanceof Error ? cleanError(e.message) : String(e)
       if (
@@ -1201,8 +1208,14 @@ export const ComposePost = ({
         err.includes('not locate record')
       ) {
         err = l`We're sorry! The post you are replying to has been deleted.`
+      } else if (e instanceof apilib.ReplyNotAllowedError) {
+        err = l`You can’t reply to this post.`
       } else if (e instanceof EmbeddingDisabledError) {
         err = l`This post's author has disabled quote posts.`
+      } else if (e instanceof apilib.QuoteNotAllowedError) {
+        err = l`You can’t quote this post.`
+      } else if (e instanceof PostNotFoundError) {
+        err = l`The post you’re quoting couldn’t be found. It may have been deleted.`
       }
       setError(err)
       setIsPublishing(false)
