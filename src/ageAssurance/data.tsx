@@ -67,6 +67,29 @@ const [, cacheHydrationPromise] = persistQueryClient({
 })
 
 /*
+ * Clears
+ */
+
+/*
+ * How many times each account's server data has been cleared, and all
+ * accounts' at once. A fetch compares these from before and after it awaits, so
+ * one in flight when its account is removed or signed out doesn't write the
+ * account's data back.
+ */
+const clearCounts = new Map<string, number>()
+let clearAllCount = 0
+/**
+ * Returns a function telling whether the account's server data has been
+ * cleared since this was called.
+ */
+function watchForClear(did: string) {
+  const count = clearCounts.get(did) ?? 0
+  const allCount = clearAllCount
+  return () =>
+    (clearCounts.get(did) ?? 0) !== count || clearAllCount !== allCount
+}
+
+/*
  * Optimistic data
  */
 
@@ -228,6 +251,7 @@ export async function prefetchServerState({
 
   if (!did) return
 
+  const wasCleared = watchForClear(did)
   await cacheHydrationPromise
   const qk = createServerStateQueryKey({did})
   const cached = getServerStateFromCache({did})
@@ -240,7 +264,7 @@ export async function prefetchServerState({
   try {
     logger.debug(`prefetchServerState: resolving...`)
     const res = await networkRetry(3, () => getServerState({appviewClient}))
-    if (res) {
+    if (res && !wasCleared()) {
       qc.setQueryData<app.bsky.ageassurance.getState.$OutputBody>(qk, res)
     }
   } catch (err) {
@@ -257,9 +281,10 @@ export async function refetchServerState({
 }) {
   const did = appviewClient.did
   if (!did) return
+  const wasCleared = watchForClear(did)
   logger.debug(`refetchServerState: fetching...`)
   const res = await networkRetry(3, () => getServerState({appviewClient}))
-  if (res) {
+  if (res && !wasCleared()) {
     qc.setQueryData<app.bsky.ageassurance.getState.$OutputBody>(
       createServerStateQueryKey({did}),
       res,
@@ -450,7 +475,9 @@ export async function prefetchOtherRequiredData({
 
   if (!did) return
 
+  const wasCleared = watchForClear(did)
   await cacheHydrationPromise
+  if (wasCleared()) return
   const qk = createOtherRequiredDataQueryKey({did})
   const cached = getOtherRequiredDataFromCache({did})
 
@@ -705,6 +732,7 @@ export function prefetchAgeAssuranceServerData({
 
 export function clearAgeAssuranceServerDataForDid({did}: {did: string}) {
   logger.debug(`clearAgeAssuranceServerDataForDid: ${did}`)
+  clearCounts.set(did, (clearCounts.get(did) ?? 0) + 1)
   qc.removeQueries({queryKey: createServerStateQueryKey({did}), exact: true})
   qc.removeQueries({
     queryKey: createOtherRequiredDataQueryKey({did}),
@@ -714,6 +742,7 @@ export function clearAgeAssuranceServerDataForDid({did}: {did: string}) {
 
 export function clearAgeAssuranceServerDataForAll() {
   logger.debug(`clearAgeAssuranceServerDataForAll`)
+  clearAllCount++
   qc.clear()
 }
 
