@@ -47,6 +47,7 @@ import {ChatInviteEmbed} from './ChatInviteEmbed'
 import {ExternalEmbed} from './ExternalEmbed'
 import {ModeratedFeedEmbed} from './FeedEmbed'
 import {ImageEmbed} from './ImageEmbed'
+import {isRecordOwner} from './isRecordOwner'
 import {ModeratedListEmbed} from './ListEmbed'
 import {moderateExternalCard} from './moderateExternalCard'
 import {PostPlaceholder as PostPlaceholderText} from './PostPlaceholder'
@@ -286,9 +287,7 @@ export function PostDetachedEmbed({
   embed: EmbedType<'post_detached'>
 }) {
   const {currentAccount} = useSession()
-  const isViewerOwner = currentAccount?.did
-    ? embed.view.uri.includes(currentAccount.did)
-    : false
+  const isViewerOwner = isRecordOwner(embed.view.uri, currentAccount?.did)
 
   return (
     <PostPlaceholderText>
