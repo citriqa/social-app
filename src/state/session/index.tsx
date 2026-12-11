@@ -227,6 +227,9 @@ class SessionStore {
       })
       void persisted.write('session', persistedData)
     }
+    for (const did of signedOutDids(prevState.accounts, nextState.accounts)) {
+      clearAgeAssuranceServerDataForDid({did})
+    }
     this.listeners.forEach(listener => listener())
   }
 
@@ -252,6 +255,21 @@ class SessionStore {
         logger.error('Failed to sign out on server', {error: err})
       })
   }
+}
+
+/**
+ * The accounts that `prev` holds and `next` signs out or removes, whether this
+ * tab did that or another tab's write was synced. Data kept per account, such
+ * as its age assurance server data, is cleared for them in every tab: a tab
+ * that still held it would write it back to storage the tabs share.
+ */
+function signedOutDids(prev: SessionAccount[], next: SessionAccount[]) {
+  return prev
+    .filter(account => {
+      const after = next.find(a => a.did === account.did)
+      return !after || (hasSessionTokens(account) && !hasSessionTokens(after))
+    })
+    .map(account => account.did)
 }
 
 /**
@@ -548,9 +566,6 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
       )
       addSessionDebugLog({type: 'method:end', method: 'logout'})
       if (prevState.currentBundleState.did) {
-        clearAgeAssuranceServerDataForDid({
-          did: prevState.currentBundleState.did,
-        })
         void clearPersistedQueryStorage(prevState.currentBundleState.did)
       }
       // reset onboarding flow on logout
@@ -827,7 +842,6 @@ export function Provider({children}: React.PropsWithChildren<{}>) {
         method: 'removeAccount',
         account: redactAccount(account),
       })
-      clearAgeAssuranceServerDataForDid({did: account.did})
       void clearPersistedQueryStorage(account.did)
     },
     [store, cancelPendingTask],

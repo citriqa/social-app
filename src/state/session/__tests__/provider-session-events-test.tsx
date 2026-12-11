@@ -76,9 +76,11 @@ jest.mock('#/analytics', () => ({
 jest.mock('#/state/shell/onboarding', () => ({
   useOnboardingDispatch: () => () => {},
 }))
+const mockClearAgeAssuranceServerDataForDid = jest.fn()
 jest.mock('#/ageAssurance/data', () => ({
   clearAgeAssuranceServerDataForAll: () => {},
-  clearAgeAssuranceServerDataForDid: () => {},
+  clearAgeAssuranceServerDataForDid: (...args: unknown[]) =>
+    mockClearAgeAssuranceServerDataForDid(...args),
 }))
 jest.mock('#/lib/persisted-query-storage', () => ({
   clearPersistedQueryStorage: () => Promise.resolve(),
@@ -297,6 +299,7 @@ beforeEach(() => {
   mockDisposeBundle.mockReset()
   mockEmitSessionDropped.mockReset()
   mockReportSessionFailure.mockReset()
+  mockClearAgeAssuranceServerDataForDid.mockReset()
 })
 
 /*
@@ -727,6 +730,70 @@ describe('disposing replaced bundles', () => {
     expect(mockDisposeBundle).toHaveBeenCalledWith(bundle)
     expect(mockDisposeBundle).toHaveBeenCalledWith(mockRebuilds[0].bundle)
     expect(mockDisposeBundle).not.toHaveBeenCalledWith(mockRebuilds[1].bundle)
+  })
+})
+
+describe('data of an account another tab signed out', () => {
+  async function renderWithBob() {
+    const account = makeAccount()
+    const harness = await renderLoggedIn(account, makeBundle(account))
+    const bob = makeNamedAccount('bob')
+    act(() => {
+      emitSynced(mockPersisted, mockPersistedListeners, {
+        accounts: [account, bob],
+        currentAccount: account,
+      })
+    })
+    mockClearAgeAssuranceServerDataForDid.mockReset()
+    return {...harness, account, bob}
+  }
+
+  it('is cleared when another tab removed the account', async () => {
+    const {account, bob} = await renderWithBob()
+
+    act(() => {
+      emitSynced(mockPersisted, mockPersistedListeners, {
+        accounts: [account],
+        currentAccount: account,
+      })
+    })
+
+    expect(mockClearAgeAssuranceServerDataForDid).toHaveBeenCalledTimes(1)
+    expect(mockClearAgeAssuranceServerDataForDid).toHaveBeenCalledWith({
+      did: bob.did,
+    })
+  })
+
+  it('is cleared when another tab signed the account out', async () => {
+    const {account, bob} = await renderWithBob()
+
+    act(() => {
+      emitSynced(mockPersisted, mockPersistedListeners, {
+        accounts: [
+          account,
+          {...bob, accessJwt: undefined, refreshJwt: undefined},
+        ],
+        currentAccount: account,
+      })
+    })
+
+    expect(mockClearAgeAssuranceServerDataForDid).toHaveBeenCalledTimes(1)
+    expect(mockClearAgeAssuranceServerDataForDid).toHaveBeenCalledWith({
+      did: bob.did,
+    })
+  })
+
+  it('is kept when another tab only rotated the account’s tokens', async () => {
+    const {account, bob} = await renderWithBob()
+
+    act(() => {
+      emitSynced(mockPersisted, mockPersistedListeners, {
+        accounts: [account, {...bob, refreshJwt: 'bob-refresh-2'}],
+        currentAccount: account,
+      })
+    })
+
+    expect(mockClearAgeAssuranceServerDataForDid).not.toHaveBeenCalled()
   })
 })
 
