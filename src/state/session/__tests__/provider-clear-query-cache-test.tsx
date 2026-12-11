@@ -10,11 +10,19 @@ jest.mock('#/state/persisted', () => {
   const {
     defaults,
   }: typeof import('#/state/persisted/schema') = require('#/state/persisted/schema')
+  const {makeAccount}: typeof import('./mock-fetch') = require('./mock-fetch')
+  // The account the tests remove, stored signed in.
+  const session = {
+    accounts: [makeAccount({did: 'did:plc:removed'})],
+    currentAccount: undefined,
+  }
+  const read = (key: keyof typeof defaults) =>
+    key === 'session' ? session : defaults[key]
   return {
     defaults,
-    get: (key: keyof typeof defaults) => defaults[key],
+    get: read,
     write: () => Promise.resolve(),
-    readLatest: (key: keyof typeof defaults) => defaults[key],
+    readLatest: read,
     onUpdate: () => () => {},
   }
 })

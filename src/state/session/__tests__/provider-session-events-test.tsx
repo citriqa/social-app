@@ -82,8 +82,12 @@ jest.mock('#/ageAssurance/data', () => ({
   clearAgeAssuranceServerDataForDid: (...args: unknown[]) =>
     mockClearAgeAssuranceServerDataForDid(...args),
 }))
+const mockClearPersistedQueryStorage = jest.fn((_did: string) =>
+  Promise.resolve(),
+)
 jest.mock('#/lib/persisted-query-storage', () => ({
-  clearPersistedQueryStorage: () => Promise.resolve(),
+  clearPersistedQueryStorage: (did: string) =>
+    mockClearPersistedQueryStorage(did),
 }))
 jest.mock('#/lib/notifications/notifications', () => ({
   unregisterPushToken: () => Promise.resolve(),
@@ -300,6 +304,7 @@ beforeEach(() => {
   mockEmitSessionDropped.mockReset()
   mockReportSessionFailure.mockReset()
   mockClearAgeAssuranceServerDataForDid.mockReset()
+  mockClearPersistedQueryStorage.mockClear()
 })
 
 /*
@@ -745,6 +750,7 @@ describe('data of an account another tab signed out', () => {
       })
     })
     mockClearAgeAssuranceServerDataForDid.mockReset()
+    mockClearPersistedQueryStorage.mockClear()
     return {...harness, account, bob}
   }
 
@@ -762,6 +768,8 @@ describe('data of an account another tab signed out', () => {
     expect(mockClearAgeAssuranceServerDataForDid).toHaveBeenCalledWith({
       did: bob.did,
     })
+    expect(mockClearPersistedQueryStorage).toHaveBeenCalledTimes(1)
+    expect(mockClearPersistedQueryStorage).toHaveBeenCalledWith(bob.did)
   })
 
   it('is cleared when another tab signed the account out', async () => {
@@ -781,6 +789,8 @@ describe('data of an account another tab signed out', () => {
     expect(mockClearAgeAssuranceServerDataForDid).toHaveBeenCalledWith({
       did: bob.did,
     })
+    expect(mockClearPersistedQueryStorage).toHaveBeenCalledTimes(1)
+    expect(mockClearPersistedQueryStorage).toHaveBeenCalledWith(bob.did)
   })
 
   it('is kept when another tab only rotated the account’s tokens', async () => {
@@ -794,6 +804,7 @@ describe('data of an account another tab signed out', () => {
     })
 
     expect(mockClearAgeAssuranceServerDataForDid).not.toHaveBeenCalled()
+    expect(mockClearPersistedQueryStorage).not.toHaveBeenCalled()
   })
 })
 
